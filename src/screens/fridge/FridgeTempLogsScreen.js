@@ -8,6 +8,9 @@ import {
   ActivityIndicator,
   RefreshControl,
   TextInput,
+  KeyboardAvoidingView,
+  Platform,
+  useWindowDimensions,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons, Feather } from "@expo/vector-icons";
@@ -34,9 +37,11 @@ import { useFocusEffect } from "@react-navigation/native";
 
 export default function FridgeTempLogsScreen({ navigation }) {
   const { restaurantId } = useRestaurant();
+  const { width: screenWidth } = useWindowDimensions();
+  const compactRow = screenWidth < 360;
+  const inputWidth = Math.round(Math.min(76, Math.max(64, screenWidth * 0.18)));
   const [logs, setLogs] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [expandedCards, setExpandedCards] = useState(new Set());
   const [tempInputs, setTempInputs] = useState({});
   const [selectedDate, setSelectedDate] = useState(new Date());
   const [showDatePicker, setShowDatePicker] = useState(false);
@@ -223,38 +228,6 @@ export default function FridgeTempLogsScreen({ navigation }) {
     setRefreshing(false);
   };
 
-  // Helper for time display
-  const formatTime = (createdAt) => {
-    if (!createdAt) return "New Entry";
-    
-    try {
-      let date;
-      if (typeof createdAt.toDate === 'function') {
-        date = createdAt.toDate();
-      } else if (createdAt instanceof Date) {
-        date = createdAt;
-      } else if (createdAt.seconds) {
-        date = new Date(createdAt.seconds * 1000);
-      } else {
-        date = new Date(createdAt);
-      }
-      
-      // Validate the date
-      if (isNaN(date.getTime())) {
-        return "Invalid Date";
-      }
-      
-      let hours = date.getHours();
-      let minutes = date.getMinutes();
-      const ampm = hours >= 12 ? "PM" : "AM";
-      hours = hours % 12 || 12;
-      return `${hours}:${minutes.toString().padStart(2, "0")} ${ampm}`;
-    } catch (error) {
-      console.warn('Error formatting time:', error);
-      return "Invalid Time";
-    }
-  };
-
   // Helper to check if fridge has been logged
   const isLogged = (log) => {
     return (log.temperatureAM && log.temperatureAM.trim() !== '') || 
@@ -291,19 +264,6 @@ export default function FridgeTempLogsScreen({ navigation }) {
       color: '#6b7280',
       icon: 'time-outline',
     };
-  };
-
-  // Toggle card expansion
-  const toggleCardExpansion = (logId) => {
-    setExpandedCards(prev => {
-      const newSet = new Set(prev);
-      if (newSet.has(logId)) {
-        newSet.delete(logId);
-      } else {
-        newSet.add(logId);
-      }
-      return newSet;
-    });
   };
 
   // Handle temperature input change with automatic negative sign for freezers
@@ -568,9 +528,14 @@ export default function FridgeTempLogsScreen({ navigation }) {
 
   return (
     <SafeAreaView style={styles.safeArea}>
+      <KeyboardAvoidingView
+        style={styles.flex}
+        behavior={Platform.OS === "ios" ? "padding" : undefined}
+      >
       <ScrollView 
-        style={{ flex: 1 }} 
-        contentContainerStyle={{ paddingBottom: 40 }}
+        style={styles.flex}
+        contentContainerStyle={styles.scrollContent}
+        keyboardShouldPersistTaps="handled"
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
@@ -640,139 +605,85 @@ export default function FridgeTempLogsScreen({ navigation }) {
                 <Text style={styles.emptySubtext}>Configure fridges in restaurant settings to start logging temperatures</Text>
               </View>
             ) : (
-              filteredLogs.map((log, idx) => {
-                const isExpanded = expandedCards.has(log.id);
-                return (
-                  <View key={log.id} style={styles.logCard}>
-                    <TouchableOpacity 
-                      style={styles.logContent} 
-                      onPress={() => toggleCardExpansion(log.id)}
-                      activeOpacity={0.7}
-                    >
-                      <View style={styles.logIcon}>
-                        {log.fridgeType === 'fridge' ? (
-                          <Ionicons name="thermometer" size={24} color="#2563eb" />
-                        ) : (
-                          <Ionicons name="snow" size={24} color="#2563eb" />
-                        )}
-                      </View>
-                      <View style={styles.logInfo}>
-                        <Text style={styles.logName}>{log.fridgeName || log.id}</Text>
-                        <Text style={styles.logTime}>
-                          {log.createdAt ? formatTime(log.createdAt) : 'No time set'}
-                        </Text>
-                      </View>
-                      <View style={styles.logStatus}>
-                        <View style={styles.periodStatusContainer}>
-                          {['AM', 'PM'].map((period) => {
-                            const periodStatus = getPeriodStatus(log, period);
-                            const isLast = period === 'PM';
-                            return (
-                              <View
-                                key={`${log.id}_${period}`}
-                                style={[
-                                  styles.periodBadge,
-                                  { backgroundColor: `${periodStatus.color}20` },
-                                  !isLast && styles.periodBadgeSpacing,
-                                ]}
-                              >
-                                <Ionicons
-                                  name={periodStatus.icon}
-                                  size={14}
-                                  color={periodStatus.color}
-                                />
-                                <Text
-                                  style={[
-                                    styles.periodBadgeText,
-                                    { color: periodStatus.color },
-                                  ]}
-                                >
-                                  {periodStatus.text}
-                                </Text>
-                              </View>
-                            );
-                          })}
-                        </View>
-                        <Ionicons 
-                          name={isExpanded ? "chevron-up" : "chevron-down"} 
-                          size={20} 
-                          color="#6B7280" 
-                        />
-                      </View>
-                    </TouchableOpacity>
-                    
-                    {isExpanded && (
-                      <View style={styles.temperatureInfo}>
-                        {/* AM Temperature Input */}
-                        <View style={styles.tempInputRow}>
-                          <Text style={styles.temperatureLabel}>
-                            AM Temperature{log.fridgeType === 'freezer' ? ' (Freezer)' : ''}:
+              filteredLogs.map((log) => (
+                <View key={log.id} style={styles.logCard}>
+                  {compactRow ? null : (
+                    <View style={styles.logIcon}>
+                      <Ionicons
+                        name={log.fridgeType === "freezer" ? "snow" : "thermometer"}
+                        size={16}
+                        color={Colors.activeBlue}
+                      />
+                    </View>
+                  )}
+                  <Text style={styles.logName} numberOfLines={1}>
+                    {log.fridgeName || log.id}
+                  </Text>
+                  <View style={styles.tempFields}>
+                    {["AM", "PM"].map((period) => {
+                      const inputKey = `${log.id}_${period}`;
+                      const status = getPeriodStatus(log, period);
+                      const saved = status.text.endsWith("logged");
+                      const value = tempInputs[inputKey] || "";
+                      return (
+                        <View key={period} style={styles.tempSlot}>
+                          <Text style={[styles.tempFieldLabel, saved && styles.tempFieldLabelSaved]}>
+                            {period}
                           </Text>
-                          <View style={styles.tempInputContainer}>
+                          <View
+                            style={[
+                              styles.tempField,
+                              { width: inputWidth },
+                              saved && styles.tempFieldSaved,
+                              !saved && value.trim() !== "" && styles.tempFieldDraft,
+                            ]}
+                          >
                             <TextInput
                               style={styles.tempInput}
-                              value={tempInputs[`${log.id}_AM`] || ''}
-                              onChangeText={(value) => handleTempInputChange(log.id, 'AM', value)}
+                              value={value}
+                              onChangeText={(next) => handleTempInputChange(log.id, period, next)}
                               placeholder="--"
-                              placeholderTextColor="#9CA3AF"
-                              keyboardType="numeric"
+                              placeholderTextColor={Colors.gray400}
+                              keyboardType="decimal-pad"
                               maxLength={6}
+                              textAlignVertical="center"
                             />
-                            <Text style={styles.tempUnit}>℃</Text>
+                            <Text style={styles.tempUnit}>°</Text>
                           </View>
                         </View>
-
-                        {/* PM Temperature Input */}
-                        <View style={styles.tempInputRow}>
-                          <Text style={styles.temperatureLabel}>
-                            PM Temperature{log.fridgeType === 'freezer' ? ' (Freezer)' : ''}:
-                          </Text>
-                          <View style={styles.tempInputContainer}>
-                            <TextInput
-                              style={styles.tempInput}
-                              value={tempInputs[`${log.id}_PM`] || ''}
-                              onChangeText={(value) => handleTempInputChange(log.id, 'PM', value)}
-                              placeholder="--"
-                              placeholderTextColor="#9CA3AF"
-                              keyboardType="numeric"
-                              maxLength={6}
-                            />
-                            <Text style={styles.tempUnit}>℃</Text>
-                          </View>
-                        </View>
-
-                      </View>
-                    )}
+                      );
+                    })}
                   </View>
-                );
-              })
+                </View>
+              ))
             )
           )}
         </View>
-
-        {!loading && filteredLogs.length > 0 && (
-          <View style={styles.saveAllSection}>
-            <TouchableOpacity
-              style={[
-                styles.saveAllButton,
-                bulkSaving && styles.saveAllButtonDisabled,
-              ]}
-              onPress={saveAllFridgeLogs}
-              disabled={bulkSaving}
-              activeOpacity={0.85}
-            >
-              {bulkSaving ? (
-                <ActivityIndicator color="#fff" />
-              ) : (
-                <>
-                  <Ionicons name="save-outline" size={22} color="#fff" />
-                  <Text style={styles.saveAllButtonText}>Save all</Text>
-                </>
-              )}
-            </TouchableOpacity>
-          </View>
-        )}
       </ScrollView>
+
+      {!loading && filteredLogs.length > 0 && (
+        <View style={styles.saveAllSection}>
+          <TouchableOpacity
+            style={[
+              styles.saveAllButton,
+              bulkSaving && styles.saveAllButtonDisabled,
+            ]}
+            onPress={saveAllFridgeLogs}
+            disabled={bulkSaving}
+            activeOpacity={0.85}
+          >
+            {bulkSaving ? (
+              <ActivityIndicator color="#fff" />
+            ) : (
+              <>
+                <Ionicons name="save-outline" size={22} color="#fff" />
+                <Text style={styles.saveAllButtonText}>Save all</Text>
+              </>
+            )}
+          </TouchableOpacity>
+        </View>
+      )}
+      </KeyboardAvoidingView>
 
       {/* Date Picker Modal */}
       <DateTimePickerModal
@@ -795,6 +706,12 @@ const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
     backgroundColor: "#fff",
+  },
+  flex: {
+    flex: 1,
+  },
+  scrollContent: {
+    paddingBottom: Spacing.md,
   },
   header: {
     flexDirection: "row",
@@ -903,112 +820,90 @@ const styles = StyleSheet.create({
   },
   logsContainer: {
     paddingHorizontal: Spacing.lg,
-    paddingBottom: 100,
+    paddingBottom: Spacing.sm,
   },
   logCard: {
-    backgroundColor: "#fff",
-    borderRadius: 12,
-    marginBottom: Spacing.md,
-    borderWidth: 1,
-    borderColor: "#e2e8f0",
-    overflow: "hidden",
-  },
-  logContent: {
     flexDirection: "row",
     alignItems: "center",
-    padding: Spacing.md,
+    backgroundColor: Colors.white,
+    borderRadius: 12,
+    marginBottom: Spacing.sm,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    paddingVertical: 10,
+    paddingHorizontal: 10,
+    gap: 8,
   },
   logIcon: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
+    width: 28,
+    height: 28,
+    borderRadius: 14,
     backgroundColor: "#eff6ff",
     alignItems: "center",
     justifyContent: "center",
-    marginRight: Spacing.md,
-  },
-  logInfo: {
-    flex: 1,
   },
   logName: {
+    flex: 1,
+    flexShrink: 1,
+    minWidth: 0,
+    fontSize: Typography.sm,
+    fontFamily: Typography.fontSemiBold,
+    color: Colors.textPrimary,
+  },
+  tempFields: {
+    flexDirection: "row",
+    alignItems: "center",
+    flexShrink: 0,
+    gap: 10,
+  },
+  tempSlot: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+  },
+  tempField: {
+    height: 40,
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: Colors.gray50,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    paddingLeft: 8,
+    paddingRight: 6,
+  },
+  tempFieldSaved: {
+    backgroundColor: "#f0fdf4",
+    borderColor: "#86efac",
+  },
+  tempFieldDraft: {
+    backgroundColor: "#eff6ff",
+    borderColor: "#93c5fd",
+  },
+  tempFieldLabel: {
+    fontSize: 12,
+    lineHeight: 16,
+    fontFamily: Typography.fontSemiBold,
+    color: Colors.gray500,
+  },
+  tempFieldLabelSaved: {
+    color: "#059669",
+  },
+  tempInput: {
+    flex: 1,
+    height: 40,
     fontSize: 16,
     fontFamily: Typography.fontSemiBold,
     color: Colors.textPrimary,
-    marginBottom: 2,
-  },
-  logTime: {
-    fontSize: 14,
-    fontFamily: Typography.fontRegular,
-    color: Colors.textSecondary,
-  },
-  logStatus: {
-    alignItems: "flex-end",
-  },
-  periodStatusContainer: {
-    flexDirection: "column",
-    alignItems: "flex-end",
-    marginBottom: 4,
-  },
-  periodBadge: {
-    flexDirection: "row",
-    alignItems: "center",
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 12,
-  },
-  periodBadgeSpacing: {
-    marginBottom: 4,
-  },
-  periodBadgeText: {
-    fontSize: 12,
-    fontFamily: Typography.fontMedium,
-    marginLeft: 4,
-  },
-  temperatureInfo: {
-    paddingHorizontal: Spacing.md,
-    paddingBottom: Spacing.md,
-    paddingTop: Spacing.xs,
-    borderTopWidth: 1,
-    borderTopColor: "#f1f5f9",
-    backgroundColor: "#f8fafc",
-  },
-  tempInputRow: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    marginBottom: Spacing.sm,
-    paddingVertical: Spacing.xs,
-  },
-  temperatureLabel: {
-    fontSize: 14,
-    fontFamily: Typography.fontMedium,
-    color: Colors.textSecondary,
-    flex: 1,
-  },
-  tempInputContainer: {
-    flexDirection: "row",
-    alignItems: "center",
-    backgroundColor: "#fff",
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: "#e2e8f0",
-    paddingHorizontal: Spacing.sm,
-    paddingVertical: 6,
-    minWidth: 80,
-  },
-  tempInput: {
-    fontSize: 16,
-    fontFamily: Typography.fontMedium,
-    color: Colors.textPrimary,
     textAlign: "center",
-    minWidth: 40,
     paddingVertical: 0,
+    paddingHorizontal: 0,
   },
   tempUnit: {
-    fontSize: 14,
-    fontFamily: Typography.fontRegular,
+    fontSize: 13,
+    fontFamily: Typography.fontMedium,
     color: Colors.textSecondary,
-    marginLeft: 4,
+    marginLeft: 1,
   },
   saveAllSection: {
     paddingHorizontal: Spacing.lg,
