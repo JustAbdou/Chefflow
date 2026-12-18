@@ -10,6 +10,7 @@ import { addDoc, getDoc, serverTimestamp } from "firebase/firestore";
 import { useRestaurant } from "../../contexts/RestaurantContext";
 import { getRestaurantDoc, getRestaurantSubCollection } from "../../utils/firestoreHelpers";
 import { uploadImageToStorage } from "../../utils/imageUpload";
+import { summarizeRecipe, upsertRecipeListItems } from "../../utils/recipeCache";
 import * as ImagePicker from "expo-image-picker";
 import { Ionicons, MaterialIcons } from "@expo/vector-icons";
 
@@ -120,10 +121,22 @@ export default function AddRecipeScreen({ navigation }) {
         restaurantId, // Add restaurantId for collectionGroup queries
         createdAt: serverTimestamp(),
       };
-      await addDoc(
+      const created = await addDoc(
         getRestaurantSubCollection(restaurantId, "recipes", "categories", category),
         recipeData
       );
+      try {
+        await upsertRecipeListItems(restaurantId, [
+          summarizeRecipe(created.id, {
+            "recipe name": recipeName.trim(),
+            ingredients,
+            image: imageUrls,
+            createdAt: new Date(),
+          }, category),
+        ]);
+      } catch (cacheError) {
+        console.warn("Recipe was saved, but the library cache was not updated:", cacheError);
+      }
       Alert.alert("Recipe added!");
       navigation.goBack();
     } catch (e) {

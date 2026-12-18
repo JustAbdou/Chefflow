@@ -2,9 +2,53 @@ import { getDoc, getDocs, query, where, collection, onSnapshot } from 'firebase/
 import { getRestaurantDoc, getRestaurantCollection } from './firestoreHelpers';
 
 /**
+ * Read category chips from the recipes/categories document.
+ * Supports the categories array and the older names / archivedCategories fields.
+ */
+export function parseCategoriesDocument(data) {
+  if (!data) return [];
+
+  let categories = [];
+
+  if (data.categories && Array.isArray(data.categories)) {
+    categories = data.categories.map((cat, index) => {
+      if (typeof cat === "string") {
+        return {
+          id: cat,
+          name: cat,
+          archived: false,
+          archivedAt: null,
+          archivedBy: null,
+        };
+      }
+      return {
+        id: cat.name || `category_${index}`,
+        name: cat.name || cat,
+        archived: cat.archived === true,
+        archivedAt: cat.archivedAt || null,
+        archivedBy: cat.archivedBy || null,
+      };
+    });
+  } else if (data.names && Array.isArray(data.names)) {
+    const archivedNames = new Set(
+      Array.isArray(data.archivedCategories) ? data.archivedCategories : []
+    );
+    categories = data.names.map((name) => ({
+      id: name,
+      name,
+      archived: archivedNames.has(name),
+      archivedAt: null,
+      archivedBy: null,
+    }));
+  }
+
+  return categories;
+}
+
+/**
  * Fetch categories with proper archived filtering
  * Categories are stored as: { categories: [{ name: string, archived?: boolean, ... }], names: string[] }
- * 
+ *
  * @param {string} restaurantId - Restaurant ID
  * @param {boolean} showArchived - Whether to fetch archived categories (default: false)
  * @returns {Promise<Array>} Array of category objects with {id, name, archived, archivedAt, archivedBy}
@@ -12,66 +56,15 @@ import { getRestaurantDoc, getRestaurantCollection } from './firestoreHelpers';
 export const fetchCategories = async (restaurantId, showArchived = false) => {
   try {
     if (!restaurantId) return [];
-    
+
     const categoryDoc = await getDoc(getRestaurantDoc(restaurantId, "recipes", "categories"));
-    
-    if (!categoryDoc.exists()) {
-      return [];
-    }
-    
-    const data = categoryDoc.data();
-    let categories = [];
-    
-    // Check if categories are stored as array of objects
-    if (data?.categories && Array.isArray(data.categories)) {
-      categories = data.categories.map((cat, index) => {
-        // Handle both object format and string format (backward compatibility)
-        if (typeof cat === 'string') {
-          return {
-            id: cat,
-            name: cat,
-            archived: false,
-            archivedAt: null,
-            archivedBy: null
-          };
-        }
-        return {
-          id: cat.name || `category_${index}`,
-          name: cat.name || cat,
-          archived: cat.archived === true, // Explicitly check for true
-          archivedAt: cat.archivedAt || null,
-          archivedBy: cat.archivedBy || null
-        };
-      });
-    } else if (data?.names && Array.isArray(data.names)) {
-      // Fallback: Use names array (backward compatibility)
-      categories = data.names.map(name => ({
-        id: name,
-        name: name,
-        archived: false,
-        archivedAt: null,
-        archivedBy: null
-      }));
-      
-      // Also check for archivedCategories array (old structure)
-      if (data?.archivedCategories && Array.isArray(data.archivedCategories)) {
-        // Mark archived categories
-        categories = categories.map(cat => {
-          if (data.archivedCategories.includes(cat.name)) {
-            return { ...cat, archived: true };
-          }
-          return cat;
-        });
-      }
-    }
-    
-    // Filter based on archived status
+    if (!categoryDoc.exists()) return [];
+
+    const categories = parseCategoriesDocument(categoryDoc.data());
     if (showArchived) {
-      return categories.filter(cat => cat.archived === true);
-    } else {
-      return categories.filter(cat => cat.archived !== true);
+      return categories.filter((cat) => cat.archived === true);
     }
-    
+    return categories.filter((cat) => cat.archived !== true);
   } catch (error) {
     console.error("Error fetching categories:", error);
     return [];
@@ -93,39 +86,7 @@ export const fetchAllCategories = async (restaurantId) => {
       return [];
     }
     
-    const data = categoryDoc.data();
-    let categories = [];
-    
-    if (data?.categories && Array.isArray(data.categories)) {
-      categories = data.categories.map((cat, index) => {
-        if (typeof cat === 'string') {
-          return {
-            id: cat,
-            name: cat,
-            archived: false,
-            archivedAt: null,
-            archivedBy: null
-          };
-        }
-        return {
-          id: cat.name || `category_${index}`,
-          name: cat.name || cat,
-          archived: cat.archived === true,
-          archivedAt: cat.archivedAt || null,
-          archivedBy: cat.archivedBy || null
-        };
-      });
-    } else if (data?.names && Array.isArray(data.names)) {
-      categories = data.names.map(name => ({
-        id: name,
-        name: name,
-        archived: false,
-        archivedAt: null,
-        archivedBy: null
-      }));
-    }
-    
-    return categories;
+    return parseCategoriesDocument(categoryDoc.data());
   } catch (error) {
     console.error("Error fetching all categories:", error);
     return [];

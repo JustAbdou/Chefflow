@@ -5,7 +5,9 @@ import { fetchActiveCategories, fetchArchivedCategories } from './categoryHelper
 
 const CACHE_KEY_PREFIX = 'RECIPES_CACHE';
 const CACHE_TIMESTAMP_PREFIX = 'RECIPES_CACHE_TIMESTAMP';
+const LIST_CACHE_PREFIX = 'RECIPE_LIST_CACHE_V2';
 const CACHE_EXPIRY = 24 * 60 * 60 * 1000; // 24 hours
+const PLACEHOLDER_RECIPE_IMAGE = "https://placehold.co/200x200?text=No+Image";
 
 // In-memory cache per restaurant
 const cachedDataByRestaurant = {};
@@ -257,17 +259,24 @@ export const clearRecipeCache = async (restaurantId = null) => {
       const timestampKey = getTimestampKey(restaurantId);
       await AsyncStorage.removeItem(cacheKey);
       await AsyncStorage.removeItem(timestampKey);
+      await AsyncStorage.removeItem(listCacheKey(restaurantId));
       delete cachedDataByRestaurant[restaurantId];
+      delete listCacheByRestaurant[restaurantId];
       console.log(`🗑️ Recipe cache cleared for restaurant: ${restaurantId}`);
     } else {
       // Clear all restaurant caches
       const keys = await AsyncStorage.getAllKeys();
       const cacheKeys = keys.filter(key => 
-        key.startsWith(CACHE_KEY_PREFIX) || key.startsWith(CACHE_TIMESTAMP_PREFIX)
+        key.startsWith(CACHE_KEY_PREFIX) ||
+        key.startsWith(CACHE_TIMESTAMP_PREFIX) ||
+        key.startsWith(LIST_CACHE_PREFIX)
       );
       await AsyncStorage.multiRemove(cacheKeys);
       Object.keys(cachedDataByRestaurant).forEach(key => {
         delete cachedDataByRestaurant[key];
+      });
+      Object.keys(listCacheByRestaurant).forEach(key => {
+        delete listCacheByRestaurant[key];
       });
       console.log('🗑️ All recipe caches cleared');
     }
@@ -275,3 +284,208 @@ export const clearRecipeCache = async (restaurantId = null) => {
     console.warn('Failed to clear recipe cache:', error);
   }
 };
+
+const listCacheByRestaurant = {};
+const listCacheLoads = {};
+const removedRecipeIds = {};
+
+const listCacheKey = (restaurantId) => `${LIST_CACHE_PREFIX}_${restaurantId}`;
+
+const emptyListCache = () => ({
+  categories: [],
+  items: [],
+  complete: false,
+  savedAt: 0,
+  loaded: false,
+});
+
+function timestampMillis(value) {
+  if (!value) return 0;
+  if (typeof value.toMillis === "function") return value.toMillis();
+  if (typeof value.seconds === "number") return value.seconds * 1000;
+  if (value instanceof Date) return value.getTime();
+  if (typeof value === "number") return value;
+  return 0;
+}
+
+export function recipeThumb(data) {
+  if (!data) return PLACEHOLDER_RECIPE_IMAGE;
+  if (data.thumbs) {
+    const thumbs = Array.isArray(data.thumbs) ? data.thumbs : [data.thumbs];
+    if (thumbs[0]) return thumbs[0];
+  }
+  if (data.thumb) return data.thumb;
+  if (Array.isArray(data.image) && data.image[0]) return data.image[0];
+  return data.image || PLACEHOLDER_RECIPE_IMAGE;
+}
+
+export function summarizeRecipe(id, data, categoryName) {
+  const name = data?.["recipe name"] || data?.name || data?.title || data?.recipeName || "Untitled Recipe";
+  const ingredients = Array.isArray(data?.ingredients)
+    ? data.ingredients.join(" ")
+    : (data?.ingredients || "");
+  const description = data?.description || "";
+  return {
+    id,
+    name,
+    category: categoryName,
+    thumb: recipeThumb(data),
+    archived: data?.archived === true,
+    updatedAt: timestampMillis(data?.updatedAt) || timestampMillis(data?.createdAt),
+    searchText: `${name} ${ingredients} ${description} ${categoryName || ""}`.toLowerCase(),
+  };
+}
+
+export async function loadRecipeListCache(restaurantId) {
+  if (!restaurantId) return emptyListCache();
+  if (listCacheByRestaurant[restaurantId]?.loaded) {
+    return listCacheByRestaurant[restaurantId];
+  }
+  if (!listCacheLoads[restaurantId]) {
+    listCacheLoads[restaurantId] = (async () => {
+      try {
+        const raw = await AsyncStorage.getItem(listCacheKey(restaurantId));
+        if (listCacheByRestaurant[restaurantId]?.loaded) {
+          return listCacheByRestaurant[restaurantId];
+        }
+        if (!raw) {
+          listCacheByRestaurant[restaurantId] = { ...emptyListCache(), loaded: true };
+          return listCacheByRestaurant[restaurantId];
+        }
+        const parsed = JSON.parse(raw);
+        listCacheByRestaurant[restaurantId] = {
+          categories: Array.isArray(parsed.categories) ? parsed.categories : [],
+          items: Array.isArray(parsed.items) ? parsed.items : [],
+          complete: parsed.complete === true,
+          savedAt: parsed.savedAt || 0,
+          loaded: true,
+        };
+        return listCacheByRestaurant[restaurantId];
+      } catch (error) {
+        console.warn("Failed to load recipe list cache:", error);
+        listCacheByRestaurant[restaurantId] = { ...emptyListCache(), loaded: true };
+        return listCacheByRestaurant[restaurantId];
+      } finally {
+        delete listCacheLoads[restaurantId];
+      }
+    })();
+  }
+  return listCacheLoads[restaurantId];
+}
+
+export function getRecipeListCache(restaurantId) {
+  if (!restaurantId) return emptyListCache();
+  return listCacheByRestaurant[restaurantId] || emptyListCache();
+}
+
+export async function saveRecipeListCache(restaurantId, data) {
+  if (!restaurantId) return;
+  const next = {
+    categories: data.categories || [],
+    items: data.items || [],
+    complete: data.complete === true,
+    savedAt: data.savedAt || Date.now(),
+    loaded: true,
+  };
+  listCacheByRestaurant[restaurantId] = next;
+  try {
+    await AsyncStorage.setItem(listCacheKey(restaurantId), JSON.stringify({
+      categories: next.categories,
+      items: next.items,
+      complete: next.complete,
+      savedAt: next.savedAt,
+    }));
+  } catch (error) {
+    console.warn("Failed to save recipe list cache:", error);
+  }
+}
+
+export async function upsertRecipeListItems(restaurantId, summaries) {
+  if (!restaurantId || !summaries?.length) return;
+  await loadRecipeListCache(restaurantId);
+  const current = listCacheByRestaurant[restaurantId] || { ...emptyListCache(), loaded: true };
+  const merged = new Map((current.items || []).map((item) => [`${item.category}:${item.id}`, item]));
+  summaries.forEach((summary) => {
+    if (!summary?.id) return;
+    const removedAt = removedRecipeIds[restaurantId]?.get(summary.id) || 0;
+    if (removedAt && summary.updatedAt <= removedAt) return;
+    merged.set(`${summary.category}:${summary.id}`, summary);
+  });
+  await saveRecipeListCache(restaurantId, {
+    ...current,
+    items: Array.from(merged.values()),
+  });
+}
+
+export async function removeRecipeListItem(restaurantId, recipeId) {
+  if (!restaurantId || !recipeId) return;
+  if (!removedRecipeIds[restaurantId]) removedRecipeIds[restaurantId] = new Map();
+  removedRecipeIds[restaurantId].set(recipeId, Date.now());
+  await loadRecipeListCache(restaurantId);
+  const current = listCacheByRestaurant[restaurantId];
+  if (!current?.items?.length) return;
+  await saveRecipeListCache(restaurantId, {
+    ...current,
+    items: current.items.filter((item) => item.id !== recipeId),
+  });
+}
+
+export async function patchRecipeListItem(restaurantId, recipeId, patch) {
+  if (!restaurantId || !recipeId) return;
+  await loadRecipeListCache(restaurantId);
+  const current = listCacheByRestaurant[restaurantId];
+  if (!current?.items?.length) return;
+  let changed = false;
+  const items = current.items.map((item) => {
+    if (item.id !== recipeId) return item;
+    changed = true;
+    return { ...item, ...patch, updatedAt: patch.updatedAt || Date.now() };
+  });
+  if (!changed) return;
+  await saveRecipeListCache(restaurantId, { ...current, items });
+}
+
+export function mergeCategorySummaries(existingItems, summaries, categoryName, readStartedAt, restaurantId) {
+  const removed = removedRecipeIds[restaurantId] || null;
+  const existingForCategory = new Map();
+  (existingItems || []).forEach((item) => {
+    if (!item || item.category !== categoryName) return;
+    const previous = existingForCategory.get(item.id);
+    if (!previous || (item.updatedAt || 0) > (previous.updatedAt || 0)) {
+      existingForCategory.set(item.id, item);
+    }
+  });
+
+  const incomingIds = new Set();
+  const merged = [];
+  summaries.forEach((summary) => {
+    incomingIds.add(summary.id);
+    const existing = existingForCategory.get(summary.id);
+    if (existing && existing.updatedAt > readStartedAt) {
+      merged.push(existing);
+      return;
+    }
+    merged.push(summary);
+  });
+
+  existingForCategory.forEach((item) => {
+    if (!incomingIds.has(item.id) && item.updatedAt > readStartedAt) {
+      merged.push(item);
+    }
+  });
+
+  const rest = [];
+  const seen = new Set();
+  (existingItems || []).forEach((item) => {
+    if (!item || item.category === categoryName) return;
+    const key = `${item.category}:${item.id}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    rest.push(item);
+  });
+
+  return rest.concat(merged).filter((item) => {
+    const removedAt = removed?.get(item.id) || 0;
+    return !(removedAt && item.updatedAt <= removedAt);
+  });
+}

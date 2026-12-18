@@ -12,7 +12,7 @@ import { useFocusEffect } from "@react-navigation/native";
 import * as Print from "expo-print";
 import { Ionicons } from "@expo/vector-icons";
 import FullscreenImageViewer from "../../components/FullscreenImageViewer";
-import { getCachedRecipes, saveRecipeCache } from "../../utils/recipeCache";
+import { patchRecipeListItem } from "../../utils/recipeCache";
 
 const { width: screenWidth } = Dimensions.get('window');
 
@@ -104,27 +104,11 @@ function RecipeDetailScreen({ route, navigation }) {
                 updatedAt: serverTimestamp()
               });
 
-              // Update the recipe in cache instead of clearing entire cache
               try {
-                const { recipesByCategory, categories } = getCachedRecipes(restaurantId);
-
-                // Update recipe in its category
-                if (recipesByCategory[category]) {
-                  recipesByCategory[category] = recipesByCategory[category].map(r =>
-                    r.id === recipeId ? { ...r, archived: !isArchived } : r
-                  );
-                }
-
-                // Update recipe in "All Recipes"
-                if (recipesByCategory["All Recipes"]) {
-                  recipesByCategory["All Recipes"] = recipesByCategory["All Recipes"].map(r =>
-                    r.id === recipeId ? { ...r, archived: !isArchived } : r
-                  );
-                }
-
-                // Save updated cache
-                await saveRecipeCache(restaurantId, { categories, recipesByCategory });
-                console.log(`📝 Updated recipe ${recipeId} in cache (archived: ${!isArchived})`);
+                await patchRecipeListItem(restaurantId, recipeId, {
+                  archived: !isArchived,
+                  updatedAt: Date.now(),
+                });
               } catch (cacheError) {
                 console.warn('Failed to update cache, will refresh on next load:', cacheError);
               }

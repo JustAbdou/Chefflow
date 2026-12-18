@@ -10,6 +10,7 @@ import { updateDoc, addDoc, deleteDoc, getDoc, serverTimestamp } from "firebase/
 import { useRestaurant } from "../../contexts/RestaurantContext";
 import { getRestaurantDoc, getRestaurantSubCollection, getRestaurantSubDoc } from "../../utils/firestoreHelpers";
 import { uploadImageToStorage } from "../../utils/imageUpload";
+import { summarizeRecipe, upsertRecipeListItems, removeRecipeListItem } from "../../utils/recipeCache";
 import * as ImagePicker from "expo-image-picker";
 import { Ionicons, MaterialIcons } from "@expo/vector-icons";
 
@@ -246,10 +247,18 @@ export default function EditRecipeScreen({ route, navigation }) {
         recipeData.createdAt = initialRecipe.createdAt;
       }
 
+      const listSummary = (id) => summarizeRecipe(id, {
+        "recipe name": recipeName.trim(),
+        ingredients,
+        image: uploadedImages,
+        thumbs: uploadedThumbs,
+        updatedAt: new Date(),
+      }, category);
+
       // If category changed, we need to move the document
       if (category !== initialCategory) {
         // Create in new category (preserving createdAt if it exists)
-        await addDoc(
+        const created = await addDoc(
           getRestaurantSubCollection(restaurantId, "recipes", "categories", category),
           recipeData
         );
@@ -257,6 +266,12 @@ export default function EditRecipeScreen({ route, navigation }) {
         await deleteDoc(
           getRestaurantSubDoc(restaurantId, "recipes", "categories", initialCategory, recipeId)
         );
+        try {
+          await removeRecipeListItem(restaurantId, recipeId);
+          await upsertRecipeListItems(restaurantId, [listSummary(created.id)]);
+        } catch (cacheError) {
+          console.warn("Recipe was moved, but the library cache was not updated:", cacheError);
+        }
       } else {
         // Just update in the same category (don't overwrite createdAt)
         const updateData = { ...recipeData };
@@ -265,6 +280,11 @@ export default function EditRecipeScreen({ route, navigation }) {
           getRestaurantSubDoc(restaurantId, "recipes", "categories", category, recipeId),
           updateData
         );
+        try {
+          await upsertRecipeListItems(restaurantId, [listSummary(recipeId)]);
+        } catch (cacheError) {
+          console.warn("Recipe was updated, but the library cache was not updated:", cacheError);
+        }
       }
 
       Alert.alert("Recipe updated!");
