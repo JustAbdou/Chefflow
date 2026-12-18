@@ -588,11 +588,6 @@ export default function FridgeTempLogsScreen({ navigation }) {
           <Ionicons name="chevron-forward" size={20} color={Colors.gray400} style={{ marginLeft: "auto" }} />
         </TouchableOpacity>
 
-        {/* Section Header */}
-        <View style={styles.sectionHeader}>
-          <Text style={styles.sectionTitle}>Fridge Temperature Logs ({filteredLogs.length})</Text>
-        </View>
-
         {/* Logs */}
         <View style={styles.logsContainer}>
           {loading ? (
@@ -804,20 +799,10 @@ const styles = StyleSheet.create({
     borderRadius: 14,
     borderWidth: 1,
     borderColor: "#e2e8f0",
-    marginBottom: Spacing.lg,
+    marginBottom: Spacing.md,
     gap: 10,
   },
   manageBtnText: { fontFamily: Typography.fontBold, fontSize: 16, color: Colors.textPrimary },
-  sectionHeader: {
-    paddingHorizontal: Spacing.lg,
-    marginTop: Spacing.md,
-    marginBottom: Spacing.sm,
-  },
-  sectionTitle: {
-    fontSize: 18,
-    fontFamily: Typography.fontSemiBold,
-    color: Colors.textPrimary,
-  },
   logsContainer: {
     paddingHorizontal: Spacing.lg,
     paddingBottom: Spacing.sm,
