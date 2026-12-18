@@ -7,6 +7,7 @@ const CACHE_KEY_PREFIX = 'RECIPES_CACHE';
 const CACHE_TIMESTAMP_PREFIX = 'RECIPES_CACHE_TIMESTAMP';
 const LIST_CACHE_PREFIX = 'RECIPE_LIST_CACHE_V2';
 const LIST_SORT_VERSION = 2;
+const RECENT_LOCAL_WRITE_MS = 2 * 60 * 1000;
 const CACHE_EXPIRY = 24 * 60 * 60 * 1000; // 24 hours
 const PLACEHOLDER_RECIPE_IMAGE = "https://placehold.co/200x200?text=No+Image";
 
@@ -327,12 +328,16 @@ export function recipeThumb(data) {
   return data.image || PLACEHOLDER_RECIPE_IMAGE;
 }
 
+function searchBlob(value) {
+  if (!value) return "";
+  if (typeof value === "string") return value;
+  if (Array.isArray(value)) return value.map(searchBlob).join(" ");
+  if (typeof value === "object") return Object.values(value).map(searchBlob).join(" ");
+  return String(value);
+}
+
 export function summarizeRecipe(id, data, categoryName) {
   const name = data?.["recipe name"] || data?.name || data?.title || data?.recipeName || "Untitled Recipe";
-  const ingredients = Array.isArray(data?.ingredients)
-    ? data.ingredients.join(" ")
-    : (data?.ingredients || "");
-  const description = data?.description || "";
   return {
     id,
     name,
@@ -341,7 +346,14 @@ export function summarizeRecipe(id, data, categoryName) {
     archived: data?.archived === true,
     createdAt: timestampMillis(data?.createdAt),
     updatedAt: timestampMillis(data?.updatedAt) || timestampMillis(data?.createdAt),
-    searchText: `${name} ${ingredients} ${description} ${categoryName || ""}`.toLowerCase(),
+    searchText: [
+      name,
+      searchBlob(data?.ingredients),
+      searchBlob(data?.description),
+      searchBlob(data?.notes),
+      searchBlob(data?.instructions),
+      categoryName || "",
+    ].join(" ").toLowerCase(),
   };
 }
 
@@ -479,8 +491,15 @@ export function mergeCategorySummaries(existingItems, summaries, categoryName, r
   summaries.forEach((summary) => {
     incomingIds.add(summary.id);
     const existing = existingForCategory.get(summary.id);
-    if (existing && existing.updatedAt > readStartedAt) {
-      merged.push(existing);
+    const recentLocal = existing
+      && (existing.updatedAt || 0) > readStartedAt - RECENT_LOCAL_WRITE_MS
+      && (existing.updatedAt || 0) >= (summary.updatedAt || 0);
+    if (recentLocal) {
+      merged.push({
+        ...summary,
+        ...existing,
+        createdAt: existing.createdAt || summary.createdAt || 0,
+      });
       return;
     }
     merged.push(
@@ -491,7 +510,7 @@ export function mergeCategorySummaries(existingItems, summaries, categoryName, r
   });
 
   existingForCategory.forEach((item) => {
-    if (!incomingIds.has(item.id) && item.updatedAt > readStartedAt) {
+    if (!incomingIds.has(item.id) && (item.updatedAt || 0) > readStartedAt - RECENT_LOCAL_WRITE_MS) {
       merged.push(item);
     }
   });

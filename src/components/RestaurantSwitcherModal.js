@@ -52,23 +52,30 @@ export default function RestaurantSwitcherModal({
                   ]}
                   onPress={() => onSelectRestaurant(restaurant.id)}
                   activeOpacity={0.7}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: isActive }}
                 >
                   <View style={styles.restaurantItemContent}>
-                    <Text style={[
-                      styles.restaurantItemName,
-                      isActive && styles.restaurantItemNameActive
-                    ]}>
-                      {restaurant.name}
-                    </Text>
+                    <View style={styles.restaurantItemText}>
+                      <Text style={[
+                        styles.restaurantItemName,
+                        isActive && styles.restaurantItemNameActive
+                      ]}>
+                        {restaurant.name}
+                      </Text>
+                      {isActive && (
+                        <Text style={styles.currentLabel}>Current restaurant</Text>
+                      )}
+                    </View>
                     {isActive && (
-                      <MaterialIcons 
-                        name="check-circle" 
-                        size={20} 
-                        color={Colors.primary} 
+                      <MaterialIcons
+                        name="check-circle"
+                        size={22}
+                        color={Colors.primary}
                       />
                     )}
                   </View>
-                  {!isActive && (
+                  {!isActive && restaurant.id !== restaurant.name && (
                     <Text style={styles.restaurantItemId}>{restaurant.id}</Text>
                   )}
                 </TouchableOpacity>
@@ -130,11 +137,20 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center',
   },
+  restaurantItemText: {
+    flex: 1,
+    paddingRight: Spacing.md,
+  },
+  currentLabel: {
+    marginTop: scaleHeight(2),
+    fontSize: Typography.sm,
+    fontFamily: Typography.fontMedium,
+    color: Colors.primary,
+  },
   restaurantItemName: {
     fontSize: Typography.base,
     fontFamily: Typography.fontMedium,
     color: Colors.textPrimary,
-    flex: 1,
   },
   restaurantItemNameActive: {
     color: Colors.primary,

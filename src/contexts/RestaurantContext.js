@@ -6,6 +6,7 @@ import { db } from '../../firebase';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { normalizeRestaurantName, RESTAURANT_NAMES, getRestaurantDisplayName } from '../utils/restaurantUtils';
 import { loadRecipeListCache } from '../utils/recipeCache';
+import { navigateHome } from '../navigation/navigationRef';
 
 const CURRENT_RESTAURANT_ID_KEY = 'currentRestaurantId';
 
@@ -194,26 +195,34 @@ export const RestaurantProvider = ({ children }) => {
     return unsubscribe;
   }, []);
 
-  // Function to switch restaurants
+  // Function to switch restaurants. Selecting the active restaurant does no work.
   const switchRestaurant = async (newRestaurantId) => {
+    if (!newRestaurantId || newRestaurantId === activeRestaurantId) {
+      return { changed: false };
+    }
     if (!allowedRestaurantIds.includes(newRestaurantId)) {
-      console.error('Cannot switch to restaurant that is not in allowed list');
-      return;
+      throw new Error('That restaurant is not available on this account.');
     }
 
+    const previousId = activeRestaurantId;
+
     try {
-      // Update state
-      setActiveRestaurantId(newRestaurantId);
-
-      // Persist to AsyncStorage
       await AsyncStorage.setItem(CURRENT_RESTAURANT_ID_KEY, newRestaurantId);
+      await loadRecipeListCache(newRestaurantId);
+      setActiveRestaurantId(newRestaurantId);
+      navigateHome();
       console.log(`Switched to restaurant: ${newRestaurantId}`);
-
-      loadRecipeListCache(newRestaurantId).catch((error) => {
-        console.warn('Recipe list cache preload failed:', error);
-      });
+      return { changed: true };
     } catch (error) {
       console.error('Error switching restaurant:', error);
+      if (previousId) {
+        try {
+          await AsyncStorage.setItem(CURRENT_RESTAURANT_ID_KEY, previousId);
+        } catch (restoreError) {
+          console.warn('Could not restore the previous restaurant:', restoreError);
+        }
+      }
+      throw error;
     }
   };
 

@@ -250,6 +250,8 @@ export default function EditRecipeScreen({ route, navigation }) {
       const listSummary = (id) => summarizeRecipe(id, {
         "recipe name": recipeName.trim(),
         ingredients,
+        notes,
+        instructions,
         image: uploadedImages,
         thumbs: uploadedThumbs,
         createdAt: initialRecipe?.createdAt,

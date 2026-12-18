@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState, useCallback } from "react";
+import React, { useEffect, useMemo, useState, useCallback, useRef } from "react";
 import {
   View,
   Text,
@@ -6,13 +6,14 @@ import {
   ScrollView,
   TouchableOpacity,
   RefreshControl,
+  ActivityIndicator,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
-import { onSnapshot, query, where, documentId } from "firebase/firestore";
+import { onSnapshot, query, where, documentId, Timestamp } from "firebase/firestore";
+import { useIsFocused } from "@react-navigation/native";
 import { useRestaurant } from "../../contexts/RestaurantContext";
 import { getRestaurantCollection } from "../../utils/firestoreHelpers";
-import { fetchFridgeListFromFridgelogs } from "../../utils/fridgeHelpers";
 import {
   buildNoDeliveryByDateKeyFromDocs,
   buildWeeklyComplianceReport,
@@ -25,14 +26,49 @@ import { Colors, Spacing, Typography } from "../../constants";
 import { getAndroidTitleMargin } from "../../utils/responsive";
 import useNavigationBar from "../../hooks/useNavigationBar";
 
+function masterFridgesFromSnapshot(snap) {
+  const byKey = new Map();
+  snap.forEach((docSnap) => {
+    if (docSnap.id === "fridges") {
+      const data = docSnap.data();
+      const arr = data.array || data.names || [];
+      arr.forEach((item, index) => {
+        const name = typeof item === "string" ? item : (item?.fridgeName || item?.name || "");
+        const fridgeType = typeof item === "object" && item ? (item.fridgeType || "fridge") : "fridge";
+        if (!name) return;
+        const key = name.toLowerCase();
+        if (!byKey.has(key)) byKey.set(key, { id: `fridges-${index}`, fridgeName: name, fridgeType });
+      });
+      return;
+    }
+    const data = docSnap.data();
+    const name = data.fridgeName || data.name || docSnap.id;
+    const key = String(name || "").toLowerCase();
+    if (name && !byKey.has(key)) {
+      byKey.set(key, { id: docSnap.id, fridgeName: name, fridgeType: data.fridgeType || "fridge" });
+    }
+  });
+  return Array.from(byKey.values());
+}
+
+function weekBounds(weekMonday) {
+  const start = new Date(weekMonday);
+  start.setHours(0, 0, 0, 0);
+  const end = new Date(start);
+  end.setDate(end.getDate() + 6);
+  end.setHours(23, 59, 59, 999);
+  return { start, end };
+}
+
 export default function ReportingScreen() {
   const { restaurantId } = useRestaurant();
+  const isFocused = useIsFocused();
   const navigationBar = useNavigationBar();
   navigationBar.useHidden();
 
   const [weekMonday, setWeekMonday] = useState(() => getMondayOfWeek(new Date()));
   const [refreshing, setRefreshing] = useState(false);
-  const [fridgeListNonce, setFridgeListNonce] = useState(0);
+  const [loadingReport, setLoadingReport] = useState(true);
 
   const [openingTaskIds, setOpeningTaskIds] = useState(() => new Set());
   const [closingTaskIds, setClosingTaskIds] = useState(() => new Set());
@@ -50,170 +86,226 @@ export default function ReportingScreen() {
   const weekKeys = useMemo(() => getWeekDateKeys(weekMonday), [weekMonday]);
   const weekStartKey = weekKeys[0];
   const weekEndKey = weekKeys[6];
+  const seenRestaurantRef = useRef(null);
+  const seenWeekRef = useRef(weekStartKey);
+  const reportUnsubRef = useRef(() => {});
+  const reportKeyRef = useRef("");
 
-  useEffect(() => {
-    if (!restaurantId) {
+  if (seenRestaurantRef.current !== restaurantId) {
+    const previousRestaurantId = seenRestaurantRef.current;
+    seenRestaurantRef.current = restaurantId;
+    if (previousRestaurantId) {
       setOpeningTaskIds(new Set());
-      return;
-    }
-    const unsub = onSnapshot(
-      getRestaurantCollection(restaurantId, "openinglist"),
-      (snap) => setOpeningTaskIds(new Set(snap.docs.map((d) => d.id))),
-      () => setOpeningTaskIds(new Set())
-    );
-    return unsub;
-  }, [restaurantId]);
-
-  useEffect(() => {
-    if (!restaurantId) {
       setClosingTaskIds(new Set());
-      return;
-    }
-    const unsub = onSnapshot(
-      getRestaurantCollection(restaurantId, "closinglist"),
-      (snap) => setClosingTaskIds(new Set(snap.docs.map((d) => d.id))),
-      () => setClosingTaskIds(new Set())
-    );
-    return unsub;
-  }, [restaurantId]);
-
-  useEffect(() => {
-    if (!restaurantId) {
       setOpeningLogsByDate({});
-      return;
-    }
-    const q = query(
-      getRestaurantCollection(restaurantId, "openingChecklistLogs"),
-      where("date", ">=", weekStartKey),
-      where("date", "<=", weekEndKey)
-    );
-    const unsub = onSnapshot(
-      q,
-      (snap) => {
-        const byDate = {};
-        snap.forEach((docSnap) => {
-          const d = docSnap.data();
-          if (!d.date || !d.taskId) return;
-          if (!byDate[d.date]) byDate[d.date] = {};
-          byDate[d.date][d.taskId] = d.completed === true;
-        });
-        setOpeningLogsByDate(byDate);
-      },
-      () => setOpeningLogsByDate({})
-    );
-    return unsub;
-  }, [restaurantId, weekStartKey, weekEndKey]);
-
-  useEffect(() => {
-    if (!restaurantId) {
       setClosingLogsByDate({});
-      return;
-    }
-    const q = query(
-      getRestaurantCollection(restaurantId, "closingChecklistLogs"),
-      where("date", ">=", weekStartKey),
-      where("date", "<=", weekEndKey)
-    );
-    const unsub = onSnapshot(
-      q,
-      (snap) => {
-        const byDate = {};
-        snap.forEach((docSnap) => {
-          const d = docSnap.data();
-          if (!d.date || !d.taskId) return;
-          if (!byDate[d.date]) byDate[d.date] = {};
-          byDate[d.date][d.taskId] = d.completed === true;
-        });
-        setClosingLogsByDate(byDate);
-      },
-      () => setClosingLogsByDate({})
-    );
-    return unsub;
-  }, [restaurantId, weekStartKey, weekEndKey]);
-
-  useEffect(() => {
-    if (!restaurantId) {
       setFridgeLogDocs([]);
-      return;
-    }
-    const unsub = onSnapshot(
-      getRestaurantCollection(restaurantId, "fridgelogs"),
-      (snap) => {
-        setFridgeLogDocs(snap.docs);
-        setFridgeListNonce((n) => n + 1);
-      },
-      () => setFridgeLogDocs([])
-    );
-    return unsub;
-  }, [restaurantId]);
-
-  useEffect(() => {
-    if (!restaurantId) return;
-    const unsub = onSnapshot(
-      getRestaurantCollection(restaurantId, "fridges"),
-      () => setFridgeListNonce((n) => n + 1),
-      () => {}
-    );
-    return unsub;
-  }, [restaurantId]);
-
-  useEffect(() => {
-    if (!restaurantId) {
       setMasterFridges([]);
-      return;
-    }
-    let cancelled = false;
-    fetchFridgeListFromFridgelogs(restaurantId, null).then((list) => {
-      if (!cancelled) setMasterFridges(list);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [restaurantId, fridgeListNonce]);
-
-  useEffect(() => {
-    if (!restaurantId) {
       setDeliveryLogDocs([]);
-      return;
-    }
-    const unsub = onSnapshot(
-      getRestaurantCollection(restaurantId, "deliverylogs"),
-      (snap) => setDeliveryLogDocs(snap.docs),
-      () => setDeliveryLogDocs([])
-    );
-    return unsub;
-  }, [restaurantId]);
-
-  useEffect(() => {
-    if (!restaurantId) {
-      setCoolingReheatingDocs([]);
-      return;
-    }
-    const unsub = onSnapshot(
-      getRestaurantCollection(restaurantId, "coolingreheating"),
-      (snap) => setCoolingReheatingDocs(snap.docs),
-      () => setCoolingReheatingDocs([])
-    );
-    return unsub;
-  }, [restaurantId]);
-
-  useEffect(() => {
-    if (!restaurantId) {
       setDeliveryStatusDocs([]);
-      return;
+      setCoolingReheatingDocs([]);
+      setLoadingReport(true);
     }
-    const weekKeys = getWeekDateKeys(weekMonday);
-    const q = query(
-      getRestaurantCollection(restaurantId, DELIVERY_DAY_STATUS_COLLECTION),
-      where(documentId(), "in", weekKeys)
+  }
+
+  if (seenWeekRef.current !== weekStartKey) {
+    seenWeekRef.current = weekStartKey;
+    setLoadingReport(true);
+  }
+
+  useEffect(() => {
+    return () => {
+      reportUnsubRef.current();
+      reportUnsubRef.current = () => {};
+      reportKeyRef.current = "";
+    };
+  }, [restaurantId, weekStartKey]);
+
+  useEffect(() => {
+    if (!isFocused || !restaurantId) return undefined;
+    const key = `${restaurantId}|${weekStartKey}`;
+    if (reportKeyRef.current === key) return undefined;
+    reportUnsubRef.current();
+
+    let alive = true;
+    const pending = new Set([
+      "opening",
+      "closing",
+      "openingLogs",
+      "closingLogs",
+      "fridges",
+      "fridgeLogs",
+      "delivery",
+      "cooling",
+      "deliveryStatus",
+    ]);
+    setLoadingReport(true);
+    const markReady = (key) => {
+      if (!alive) return;
+      pending.delete(key);
+      if (pending.size === 0) setLoadingReport(false);
+    };
+    const { start, end } = weekBounds(weekMonday);
+    const startStamp = Timestamp.fromDate(start);
+    const endStamp = Timestamp.fromDate(end);
+    const logsInWeek = (collectionName) => query(
+      getRestaurantCollection(restaurantId, collectionName),
+      where("createdAt", ">=", startStamp),
+      where("createdAt", "<=", endStamp)
     );
-    const unsub = onSnapshot(
-      q,
-      (snap) => setDeliveryStatusDocs(snap.docs),
-      () => setDeliveryStatusDocs([])
-    );
-    return unsub;
-  }, [restaurantId, weekMonday]);
+
+    const unsubscribers = [
+      onSnapshot(
+        getRestaurantCollection(restaurantId, "openinglist"),
+        (snap) => {
+          if (!alive) return;
+          setOpeningTaskIds(new Set(snap.docs.map((docSnap) => docSnap.id)));
+          markReady("opening");
+        },
+        () => {
+          if (!alive) return;
+          setOpeningTaskIds(new Set());
+          markReady("opening");
+        }
+      ),
+      onSnapshot(
+        getRestaurantCollection(restaurantId, "closinglist"),
+        (snap) => {
+          if (!alive) return;
+          setClosingTaskIds(new Set(snap.docs.map((docSnap) => docSnap.id)));
+          markReady("closing");
+        },
+        () => {
+          if (!alive) return;
+          setClosingTaskIds(new Set());
+          markReady("closing");
+        }
+      ),
+      onSnapshot(
+        query(
+          getRestaurantCollection(restaurantId, "openingChecklistLogs"),
+          where("date", ">=", weekStartKey),
+          where("date", "<=", weekEndKey)
+        ),
+        (snap) => {
+          if (!alive) return;
+          const byDate = {};
+          snap.forEach((docSnap) => {
+            const data = docSnap.data();
+            if (!data.date || !data.taskId) return;
+            if (!byDate[data.date]) byDate[data.date] = {};
+            byDate[data.date][data.taskId] = data.completed === true;
+          });
+          setOpeningLogsByDate(byDate);
+          markReady("openingLogs");
+        },
+        () => {
+          if (!alive) return;
+          setOpeningLogsByDate({});
+          markReady("openingLogs");
+        }
+      ),
+      onSnapshot(
+        query(
+          getRestaurantCollection(restaurantId, "closingChecklistLogs"),
+          where("date", ">=", weekStartKey),
+          where("date", "<=", weekEndKey)
+        ),
+        (snap) => {
+          if (!alive) return;
+          const byDate = {};
+          snap.forEach((docSnap) => {
+            const data = docSnap.data();
+            if (!data.date || !data.taskId) return;
+            if (!byDate[data.date]) byDate[data.date] = {};
+            byDate[data.date][data.taskId] = data.completed === true;
+          });
+          setClosingLogsByDate(byDate);
+          markReady("closingLogs");
+        },
+        () => {
+          if (!alive) return;
+          setClosingLogsByDate({});
+          markReady("closingLogs");
+        }
+      ),
+      onSnapshot(
+        getRestaurantCollection(restaurantId, "fridges"),
+        (snap) => {
+          if (!alive) return;
+          setMasterFridges(masterFridgesFromSnapshot(snap));
+          markReady("fridges");
+        },
+        () => {
+          if (!alive) return;
+          setMasterFridges([]);
+          markReady("fridges");
+        }
+      ),
+      onSnapshot(
+        logsInWeek("fridgelogs"),
+        (snap) => {
+          if (!alive) return;
+          setFridgeLogDocs(snap.docs);
+          markReady("fridgeLogs");
+        },
+        () => {
+          if (!alive) return;
+          setFridgeLogDocs([]);
+          markReady("fridgeLogs");
+        }
+      ),
+      onSnapshot(
+        logsInWeek("deliverylogs"),
+        (snap) => {
+          if (!alive) return;
+          setDeliveryLogDocs(snap.docs);
+          markReady("delivery");
+        },
+        () => {
+          if (!alive) return;
+          setDeliveryLogDocs([]);
+          markReady("delivery");
+        }
+      ),
+      onSnapshot(
+        logsInWeek("coolingreheating"),
+        (snap) => {
+          if (!alive) return;
+          setCoolingReheatingDocs(snap.docs);
+          markReady("cooling");
+        },
+        () => {
+          if (!alive) return;
+          setCoolingReheatingDocs([]);
+          markReady("cooling");
+        }
+      ),
+      onSnapshot(
+        query(
+          getRestaurantCollection(restaurantId, DELIVERY_DAY_STATUS_COLLECTION),
+          where(documentId(), "in", weekKeys)
+        ),
+        (snap) => {
+          if (!alive) return;
+          setDeliveryStatusDocs(snap.docs);
+          markReady("deliveryStatus");
+        },
+        () => {
+          if (!alive) return;
+          setDeliveryStatusDocs([]);
+          markReady("deliveryStatus");
+        }
+      ),
+    ];
+
+    reportKeyRef.current = key;
+    reportUnsubRef.current = () => {
+      alive = false;
+      unsubscribers.forEach((unsubscribe) => unsubscribe());
+    };
+    return undefined;
+  }, [isFocused, restaurantId, weekMonday, weekStartKey, weekEndKey, weekKeys]);
 
   const noDeliveryByDateKey = useMemo(
     () => buildNoDeliveryByDateKeyFromDocs(deliveryStatusDocs),
@@ -248,18 +340,10 @@ export default function ReportingScreen() {
     ]
   );
 
-  const onRefresh = useCallback(async () => {
+  const onRefresh = useCallback(() => {
     setRefreshing(true);
-    if (restaurantId) {
-      try {
-        const list = await fetchFridgeListFromFridgelogs(restaurantId, null);
-        setMasterFridges(list);
-      } catch (_) {
-        /* realtime listeners will reconcile */
-      }
-    }
     setTimeout(() => setRefreshing(false), 400);
-  }, [restaurantId]);
+  }, []);
 
   const goPrevWeek = () => {
     const d = new Date(weekMonday);
@@ -326,6 +410,13 @@ export default function ReportingScreen() {
           </TouchableOpacity>
         </View>
 
+        {loadingReport ? (
+          <View style={styles.loadingBlock}>
+            <ActivityIndicator size="large" color={Colors.primary} />
+            <Text style={styles.muted}>Loading this week's report</Text>
+          </View>
+        ) : (
+        <>
         <View style={styles.scoreCard}>
           <Text style={styles.scoreCardLabel}>Weekly score</Text>
           <Text style={styles.scoreValue}>{scoreRounded}%</Text>
@@ -445,6 +536,8 @@ export default function ReportingScreen() {
         </View>
 
         <View style={{ height: 88 }} />
+        </>
+        )}
       </ScrollView>
     </SafeAreaView>
   );
@@ -466,6 +559,12 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     alignItems: "center",
     padding: Spacing.lg,
+  },
+  loadingBlock: {
+    alignItems: "center",
+    justifyContent: "center",
+    paddingVertical: Spacing.xl * 2,
+    gap: Spacing.md,
   },
   muted: {
     fontFamily: Typography.fontRegular,

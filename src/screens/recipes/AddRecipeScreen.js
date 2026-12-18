@@ -130,6 +130,8 @@ export default function AddRecipeScreen({ navigation }) {
           summarizeRecipe(created.id, {
             "recipe name": recipeName.trim(),
             ingredients,
+            notes,
+            instructions,
             image: imageUrls,
             createdAt: new Date(),
           }, category),

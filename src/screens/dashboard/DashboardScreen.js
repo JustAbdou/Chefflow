@@ -52,7 +52,22 @@ const DashboardScreen = ({ navigation }) => {
 
   useEffect(() => {
     if (!restaurantId) return;
-    
+
+    setPrepCount(0);
+    setOrderCount(0);
+    setRecipeCount(0);
+    setInvoiceCount(0);
+    setTaskCount(0);
+    setOpeningTaskCount(0);
+    setLatestFridgeTemp('--°C');
+    setCleaningTodayTotal(0);
+    setCleaningTodayDone(0);
+    cleaningScheduledIdsRef.current = new Set();
+    cleaningLogsRef.current = [];
+    openingTaskIdsRef.current = new Set();
+    openingLogsRef.current = [];
+    closingTaskIdsRef.current = new Set();
+    closingLogsRef.current = [];
     setCurrentDate(getFormattedTodayDate());
     
     // Fetch user's name from their profile
@@ -431,17 +446,24 @@ const DashboardScreen = ({ navigation }) => {
 
   // Handle restaurant switching
   const handleSelectRestaurant = async (newRestaurantId) => {
+    const selected = availableRestaurants.find((restaurant) => restaurant.id === newRestaurantId);
+    const restaurantName = selected?.name || newRestaurantId;
+    setShowRestaurantModal(false);
+
     if (newRestaurantId === activeRestaurantId) {
-      setShowRestaurantModal(false);
+      Alert.alert('Already selected', `${restaurantName} is the restaurant you're using.`);
       return;
     }
-    
+
     try {
       await switchRestaurant(newRestaurantId);
-      setShowRestaurantModal(false);
     } catch (error) {
       console.error('Error switching restaurant:', error);
-      Alert.alert('Error', 'Failed to switch restaurant. Please try again.');
+      const current = availableRestaurants.find((restaurant) => restaurant.id === activeRestaurantId);
+      Alert.alert(
+        'Could not switch restaurant',
+        `${current?.name || 'The previous restaurant'} is still active. Please try again.`
+      );
     }
   };
 

@@ -13,7 +13,8 @@ export const initializeNetworkMonitor = (restaurantId) => {
   // Subscribe to network state updates
   const unsubscribe = NetInfo.addEventListener(state => {
     const wasOnline = isOnline;
-    isOnline = state.isConnected && state.isInternetReachable;
+    // Null reachability means the check has not finished. Stay online when the interface is connected.
+    isOnline = state.isConnected !== false && state.isInternetReachable !== false;
     
     console.log(`🌐 Network status: ${isOnline ? 'Online' : 'Offline'}`);
     
@@ -92,7 +93,7 @@ export const addOnlineCallback = (callback) => {
 export const checkNetworkStatus = async () => {
   try {
     const state = await NetInfo.fetch();
-    isOnline = state.isConnected && state.isInternetReachable;
+    isOnline = state.isConnected !== false && state.isInternetReachable !== false;
     return isOnline;
   } catch (error) {
     console.error('❌ Error checking network status:', error);

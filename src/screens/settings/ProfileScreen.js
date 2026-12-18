@@ -208,20 +208,25 @@ function ProfileScreen() {
     setShowRestaurantModal(true)
   }
 
-  const handleSelectRestaurant = async (restaurantId) => {
-    if (restaurantId === activeRestaurantId) {
-      setShowRestaurantModal(false)
+  const handleSelectRestaurant = async (selectedId) => {
+    const selected = availableRestaurants.find((restaurant) => restaurant.id === selectedId)
+    const selectedName = selected?.name || selectedId
+    setShowRestaurantModal(false)
+
+    if (selectedId === activeRestaurantId) {
+      Alert.alert('Already selected', `${selectedName} is the restaurant you're using.`)
       return
     }
-    
+
     try {
-      await switchRestaurant(restaurantId)
-      setShowRestaurantModal(false)
-      // Refresh restaurant name
-      await fetchRestaurantName()
+      await switchRestaurant(selectedId)
     } catch (error) {
       console.error('Error switching restaurant:', error)
-      Alert.alert('Error', 'Failed to switch restaurant. Please try again.')
+      const current = availableRestaurants.find((restaurant) => restaurant.id === activeRestaurantId)
+      Alert.alert(
+        'Could not switch restaurant',
+        `${current?.name || 'The previous restaurant'} is still active. Please try again.`
+      )
     }
   }
 

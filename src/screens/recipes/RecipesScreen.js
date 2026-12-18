@@ -12,7 +12,7 @@ import React, { useEffect, useState, useRef, useMemo, useCallback } from "react"
 import { useRestaurant } from "../../contexts/RestaurantContext"
 import { getRestaurantDoc, getRestaurantSubCollection } from "../../utils/firestoreHelpers"
 import { parseCategoriesDocument } from "../../utils/categoryHelpers"
-import { useNavigation, useFocusEffect } from "@react-navigation/native"
+import { useNavigation, useFocusEffect, useIsFocused } from "@react-navigation/native"
 import { Ionicons } from "@expo/vector-icons"
 import {
   loadRecipeListCache,
@@ -235,6 +235,7 @@ function RecipesScreen() {
   const restaurantContext = useRestaurant()
   const restaurantId = restaurantContext?.restaurantId || null
   const navigation = useNavigation()
+  const isFocused = useIsFocused()
   const navigationBar = useNavigationBar()
   navigationBar.useHidden()
 
@@ -262,8 +263,11 @@ function RecipesScreen() {
   const persistChain = useRef(Promise.resolve())
   const actionsRef = useRef({})
   const indexingRef = useRef(new Set())
+  const focusedRef = useRef(isFocused)
+  const beginLibrarySyncRef = useRef(() => {})
 
   restaurantIdRef.current = restaurantId
+  focusedRef.current = isFocused
 
   if (seenRestaurantRef.current !== restaurantId) {
     seenRestaurantRef.current = restaurantId
@@ -279,13 +283,14 @@ function RecipesScreen() {
   const persistList = useCallback((extra = {}) => {
     const id = restaurantIdRef.current
     if (!id) return Promise.resolve()
+    const snapshot = {
+      categories: categoriesRef.current,
+      items: itemsRef.current,
+      complete: extra.complete !== undefined ? extra.complete : indexCompleteRef.current,
+      savedAt: extra.savedAt || listSavedAtRef.current || Date.now(),
+    }
     persistChain.current = persistChain.current.then(async () => {
-      await saveRecipeListCache(id, {
-        categories: categoriesRef.current,
-        items: itemsRef.current,
-        complete: extra.complete !== undefined ? extra.complete : indexCompleteRef.current,
-        savedAt: extra.savedAt || listSavedAtRef.current || Date.now(),
-      })
+      await saveRecipeListCache(id, snapshot)
     }).catch((error) => {
       console.warn("Recipe list cache save failed:", error)
     })
@@ -306,11 +311,12 @@ function RecipesScreen() {
     publishItems(next)
   }, [publishItems])
 
-  const indexAll = useCallback(async (categoryList, isStale) => {
+  const indexAll = useCallback(async (categoryList, isStale, options = {}) => {
     if (isStale()) return
     if (!categoryList?.length) {
       indexCompleteRef.current = true
       setIndexComplete(true)
+      setListSettled(true)
       setLoading(false)
       return
     }
@@ -328,8 +334,7 @@ function RecipesScreen() {
         await readCategorySummaries(restaurantIdRef.current, category.name, isStale, (summaries, done) => {
           if (isStale()) return
           const hadRows = itemsRef.current.some((item) => item.category === category.name)
-          if (done && summaries.length === 0 && hadRows) {
-            failed = true
+          if (done && summaries.length === 0 && hadRows && !options.trustEmpty) {
             return
           }
           applyCategory(category.name, summaries, done, readStartedAt)
@@ -355,6 +360,7 @@ function RecipesScreen() {
     listSavedAtRef.current = savedAt
     indexCompleteRef.current = true
     setIndexComplete(true)
+    setListSettled(true)
     publishItems(pruned)
     await persistList({ complete: true, savedAt })
   }, [applyCategory, persistList, publishItems])
@@ -370,7 +376,12 @@ function RecipesScreen() {
       if (isStale() || changes.length === 0) return
       const merged = new Map(itemsRef.current.map((item) => [`${item.category}:${item.id}`, item]))
       changes.forEach((summary) => {
-        merged.set(`${summary.category}:${summary.id}`, summary)
+        const key = `${summary.category}:${summary.id}`
+        const previous = merged.get(key)
+        merged.set(key, {
+          ...summary,
+          createdAt: summary.createdAt || previous?.createdAt || 0,
+        })
       })
       publishItems(Array.from(merged.values()))
     })
@@ -384,8 +395,28 @@ function RecipesScreen() {
   actionsRef.current = { applyCategory, persistList, indexAll, refreshChanges }
 
   useEffect(() => {
+    const warm = getRecipeListCache(restaurantId)
+    if (restaurantId && warm.loaded) {
+      itemsRef.current = warm.items || []
+      categoriesRef.current = warm.categories || []
+      listSavedAtRef.current = warm.savedAt || 0
+      indexCompleteRef.current = warm.complete === true
+      setItems(warm.items || [])
+      setCategories(warm.categories || [])
+      setIndexComplete(warm.complete === true)
+      setLoading(!((warm.items && warm.items.length > 0) || (warm.categories && warm.categories.length > 0)))
+    } else {
+      itemsRef.current = []
+      categoriesRef.current = []
+      listSavedAtRef.current = 0
+      indexCompleteRef.current = false
+      setItems([])
+      setCategories([])
+      setIndexComplete(false)
+      setLoading(Boolean(restaurantId))
+    }
+
     if (!restaurantId) {
-      setLoading(false)
       setListSettled(true)
       return undefined
     }
@@ -394,8 +425,30 @@ function RecipesScreen() {
     const session = ++sessionRef.current
     let active = true
     let started = false
+    let ready = false
     const isStale = () => !active || session !== sessionRef.current
     indexingRef.current = new Set()
+
+    const beginLibrarySync = () => {
+      if (!ready || started || isStale() || !focusedRef.current) return
+      if (!getNetworkStatus()) {
+        started = true
+        setLoading(false)
+        setListSettled(true)
+        return
+      }
+      started = true
+      const run = runRef.current
+      const runIsStale = () => isStale() || run !== runRef.current
+      const categoryList = categoriesRef.current
+      if (!indexCompleteRef.current) {
+        actionsRef.current.indexAll(categoryList, runIsStale)
+      } else {
+        setLoading(false)
+        actionsRef.current.refreshChanges(runIsStale)
+      }
+    }
+    beginLibrarySyncRef.current = beginLibrarySync
 
     const cacheReady = loadRecipeListCache(restaurantId).then(() => {
       if (isStale()) return
@@ -437,20 +490,8 @@ function RecipesScreen() {
             && itemsRef.current.length === 0
             && getNetworkStatus()
           if (waitingForServer) return
-          started = true
-          if (!getNetworkStatus()) {
-            setLoading(false)
-            setListSettled(true)
-            return
-          }
-          const run = runRef.current
-          const runIsStale = () => isStale() || run !== runRef.current
-          if (!indexCompleteRef.current) {
-            actionsRef.current.indexAll(nextCategories, runIsStale)
-          } else {
-            setLoading(false)
-            actionsRef.current.refreshChanges(runIsStale)
-          }
+          ready = true
+          beginLibrarySync()
           return
         }
 
@@ -490,12 +531,15 @@ function RecipesScreen() {
 
     return () => {
       active = false
+      if (beginLibrarySyncRef.current === beginLibrarySync) {
+        beginLibrarySyncRef.current = () => {}
+      }
       unsubscribe()
     }
   }, [restaurantId])
 
   useEffect(() => {
-    if (!restaurantId || !selectedCategory || selectedCategory === "All Recipes") return undefined
+    if (!isFocused || !restaurantId || !selectedCategory || selectedCategory === "All Recipes") return undefined
     const session = sessionRef.current
     const run = runRef.current
     const categoryName = selectedCategory
@@ -508,6 +552,8 @@ function RecipesScreen() {
 
     readCategorySummaries(restaurantId, categoryName, isStale, (summaries, done) => {
       if (isStale()) return
+      const hadRows = itemsRef.current.some((item) => item.category === categoryName)
+      if (done && summaries.length === 0 && hadRows) return
       actionsRef.current.applyCategory(categoryName, summaries, done, readStartedAt)
       if (done) actionsRef.current.persistList()
     }).catch((error) => {
@@ -517,15 +563,15 @@ function RecipesScreen() {
     })
 
     return undefined
-  }, [selectedCategory, restaurantId])
+  }, [selectedCategory, restaurantId, isFocused])
 
   useFocusEffect(
     useCallback(() => {
       if (!restaurantId) return
-      if (firstFocusRef.current) {
-        firstFocusRef.current = false
-        return
-      }
+      const opening = firstFocusRef.current
+      if (opening) firstFocusRef.current = false
+      beginLibrarySyncRef.current()
+      if (opening) return
 
       const latest = getRecipeListCache(restaurantId)
       if (latest.loaded) {
@@ -568,7 +614,7 @@ function RecipesScreen() {
       }
       indexCompleteRef.current = false
       setIndexComplete(false)
-      await actionsRef.current.indexAll(categoryList, isStale)
+      await actionsRef.current.indexAll(categoryList, isStale, { trustEmpty: true })
     } finally {
       if (!isStale()) setRefreshing(false)
     }
@@ -613,13 +659,14 @@ function RecipesScreen() {
     ? "Loading..."
     : `${libraryItems.length} ${activeTab === "archived" ? "Archived " : ""}Recipes`
 
-  const searching = search.trim().length > 0 && visibleRecipes.length === 0 && !indexComplete
+  const indexPending = !indexComplete && !listSettled
+  const searching = search.trim().length > 0 && visibleRecipes.length === 0 && indexPending
   const showLoading = !searching && visibleRecipes.length === 0 && !listSettled && (loading || categoryLoading || !indexComplete)
-  const showEmptySearch = search.trim().length > 0 && visibleRecipes.length === 0 && indexComplete
+  const showEmptySearch = search.trim().length > 0 && visibleRecipes.length === 0 && !searching
   const showLoadMore = search.trim().length === 0
     && selectedCategory === "All Recipes"
     && libraryItems.length > 0
-    && (visibleCount < libraryItems.length || !indexComplete)
+    && (visibleCount < libraryItems.length || indexPending)
 
   const renderRecipe = useCallback(({ item }) => (
     <View style={styles.recipesContainer}>
@@ -682,10 +729,10 @@ function RecipesScreen() {
       <TouchableOpacity
         style={styles.loadMoreButton}
         onPress={loadMore}
-        disabled={visibleCount >= libraryItems.length && !indexComplete}
+        disabled={visibleCount >= libraryItems.length && indexPending}
         activeOpacity={0.7}
       >
-        {visibleCount >= libraryItems.length && !indexComplete ? (
+        {visibleCount >= libraryItems.length && indexPending ? (
           <ActivityIndicator size="small" color={Colors.primary} />
         ) : (
           <Text style={styles.loadMoreText}>Load More Recipes</Text>
