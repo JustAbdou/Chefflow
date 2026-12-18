@@ -115,7 +115,7 @@ export async function fetchFridgeListFromFridgelogs(restaurantId, selectedDate =
  * Fetch fridges from the fridges collection (used by admin panel).
  * Supports both array doc (fridges/fridges) and individual docs.
  */
-async function fetchFridgesFromFridgesCollection(restaurantId) {
+export async function fetchFridgesFromFridgesCollection(restaurantId) {
   if (!restaurantId) return [];
   const fridgesCollection = getRestaurantCollection(restaurantId, "fridges");
   const snapshot = await getDocs(fridgesCollection);

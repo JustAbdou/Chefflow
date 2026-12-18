@@ -14,10 +14,11 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons, Feather } from "@expo/vector-icons";
-import { getDocs, addDoc, serverTimestamp, doc, updateDoc, Timestamp } from "firebase/firestore";
+import { getDocs, addDoc, query, where, serverTimestamp, doc, updateDoc, Timestamp } from "firebase/firestore";
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useRestaurant } from "../../contexts/RestaurantContext";
 import { getRestaurantCollection, getRestaurantDoc } from "../../utils/firestoreHelpers";
-import { fetchFridgeListFromFridgelogs } from "../../utils/fridgeHelpers";
+import { fetchFridgesFromFridgesCollection, fetchFridgeListFromFridgelogs } from "../../utils/fridgeHelpers";
 import { auth } from "../../../firebase";
 import DateTimePickerModal from "react-native-modal-datetime-picker";
 import { 
@@ -34,6 +35,145 @@ import { Spacing } from "../../constants/Spacing";
 import { getAndroidTitleMargin } from "../../utils/responsive";
 import useNavigationBar from "../../hooks/useNavigationBar";
 import { useFocusEffect } from "@react-navigation/native";
+
+function fridgeDayKey(date) {
+  const day = date instanceof Date ? date : new Date(date);
+  const month = String(day.getMonth() + 1).padStart(2, "0");
+  const dateNum = String(day.getDate()).padStart(2, "0");
+  return `${day.getFullYear()}-${month}-${dateNum}`;
+}
+
+function fridgeDayCacheKey(restaurantId, date) {
+  return `fridge_day_${restaurantId}_${fridgeDayKey(date)}`;
+}
+
+function fridgeRosterCacheKey(restaurantId) {
+  return `fridge_roster_${restaurantId}`;
+}
+
+function dayBounds(date) {
+  const startOfDay = new Date(date);
+  startOfDay.setHours(0, 0, 0, 0);
+  const endOfDay = new Date(date);
+  endOfDay.setHours(23, 59, 59, 999);
+  return { startOfDay, endOfDay };
+}
+
+async function readFridgeDayCache(restaurantId, date) {
+  try {
+    const raw = await AsyncStorage.getItem(fridgeDayCacheKey(restaurantId, date));
+    return raw ? JSON.parse(raw) : null;
+  } catch (error) {
+    console.warn("Fridge day cache read failed:", error);
+    return null;
+  }
+}
+
+async function writeFridgeDayCache(restaurantId, date, logs) {
+  try {
+    await AsyncStorage.setItem(fridgeDayCacheKey(restaurantId, date), JSON.stringify(logs));
+  } catch (error) {
+    console.warn("Fridge day cache write failed:", error);
+  }
+}
+
+async function readFridgeRosterCache(restaurantId) {
+  try {
+    const raw = await AsyncStorage.getItem(fridgeRosterCacheKey(restaurantId));
+    return raw ? JSON.parse(raw) : null;
+  } catch (error) {
+    console.warn("Fridge roster cache read failed:", error);
+    return null;
+  }
+}
+
+async function writeFridgeRosterCache(restaurantId, roster) {
+  try {
+    await AsyncStorage.setItem(fridgeRosterCacheKey(restaurantId), JSON.stringify(roster));
+  } catch (error) {
+    console.warn("Fridge roster cache write failed:", error);
+  }
+}
+
+function toRosterEntry(fridge) {
+  return {
+    id: fridge.id,
+    fridgeName: fridge.fridgeName,
+    fridgeId: fridge.fridgeId || fridge.id,
+    fridgeType: fridge.fridgeType || "fridge",
+  };
+}
+
+function blankLogFromFridge(fridge) {
+  return {
+    id: fridge.id,
+    fridgeName: fridge.fridgeName,
+    fridgeId: fridge.fridgeId || fridge.id,
+    fridgeType: fridge.fridgeType || "fridge",
+    temperatureAM: "",
+    temperaturePM: "",
+    createdAt: null,
+    done: false,
+    isNew: true,
+  };
+}
+
+function mergeRosterWithDayLogs(roster, dayDocs) {
+  const logsByFridgeName = new Map();
+  dayDocs.forEach((docSnap) => {
+    const data = docSnap.data();
+    const fridgeName = data.fridgeName || data.name || "Unknown Fridge";
+    const fridgeKey = fridgeName.toLowerCase();
+    const hasData =
+      (data.temperatureAM && String(data.temperatureAM).trim() !== "") ||
+      (data.temperaturePM && String(data.temperaturePM).trim() !== "") ||
+      data.done === true;
+    const existing = logsByFridgeName.get(fridgeKey);
+    if (!existing || (hasData && !existing.hasData)) {
+      logsByFridgeName.set(fridgeKey, {
+        id: docSnap.id,
+        fridgeName,
+        fridgeId: data.fridgeId || docSnap.id,
+        fridgeType: data.fridgeType || "fridge",
+        temperatureAM: data.temperatureAM || "",
+        temperaturePM: data.temperaturePM || "",
+        createdAt: data.createdAt,
+        done: data.done || false,
+        isNew: false,
+        hasData,
+      });
+    }
+  });
+
+  const rows = roster.map((fridge) => {
+    const key = (fridge.fridgeName || "").toLowerCase();
+    const logForDate = logsByFridgeName.get(key);
+    if (logForDate) {
+      logsByFridgeName.delete(key);
+      const { hasData, ...log } = logForDate;
+      return log;
+    }
+    return blankLogFromFridge(fridge);
+  });
+
+  logsByFridgeName.forEach((log) => {
+    const { hasData, ...row } = log;
+    rows.push(row);
+  });
+
+  rows.sort((a, b) => (a.fridgeName || "").toLowerCase().localeCompare((b.fridgeName || "").toLowerCase()));
+  return rows;
+}
+
+async function queryFridgeLogsForDay(restaurantId, date) {
+  const { startOfDay, endOfDay } = dayBounds(date);
+  const logsQuery = query(
+    getRestaurantCollection(restaurantId, "fridgelogs"),
+    where("createdAt", ">=", Timestamp.fromDate(startOfDay)),
+    where("createdAt", "<=", Timestamp.fromDate(endOfDay))
+  );
+  return getDocs(logsQuery);
+}
 
 export default function FridgeTempLogsScreen({ navigation }) {
   const { restaurantId } = useRestaurant();
@@ -54,6 +194,34 @@ export default function FridgeTempLogsScreen({ navigation }) {
   const [refreshing, setRefreshing] = useState(false);
   const [bulkSaving, setBulkSaving] = useState(false);
   const isInitialFocus = useRef(true);
+  const rosterRef = useRef(null);
+  const rosterRestaurantRef = useRef(null);
+  const rosterCompleteRef = useRef(false);
+  const fetchGen = useRef(0);
+  const logsRef = useRef([]);
+  const inputsRef = useRef({});
+
+  const publishRows = (rows, { preserveTyped = false } = {}) => {
+    const previousByName = new Map();
+    if (preserveTyped) {
+      logsRef.current.forEach((row) => {
+        previousByName.set((row.fridgeName || "").toLowerCase(), {
+          am: inputsRef.current[`${row.id}_AM`],
+          pm: inputsRef.current[`${row.id}_PM`],
+        });
+      });
+    }
+    const nextInputs = {};
+    rows.forEach((log) => {
+      const previous = previousByName.get((log.fridgeName || "").toLowerCase());
+      nextInputs[`${log.id}_AM`] = previous && previous.am != null ? previous.am : (log.temperatureAM || "");
+      nextInputs[`${log.id}_PM`] = previous && previous.pm != null ? previous.pm : (log.temperaturePM || "");
+    });
+    logsRef.current = rows;
+    inputsRef.current = nextInputs;
+    setLogs(rows);
+    setTempInputs(nextInputs);
+  };
 
   // Monitor network status
   useEffect(() => {
@@ -71,143 +239,119 @@ export default function FridgeTempLogsScreen({ navigation }) {
     return removeNetworkListener;
   }, [restaurantId]);
 
-  // Fetch logs from fridgelogs collection with date filter
-  const fetchLogs = async () => {
+  // Fridge names match Manage Fridges. Temperatures are loaded for the selected day only.
+  const fetchLogs = async ({ refreshRoster = false } = {}) => {
     if (!restaurantId) return;
-    
+    const gen = ++fetchGen.current;
+    const requestedDate = selectedDate;
+    const requestedRestaurantId = restaurantId;
+
     try {
-      // Try to load from cache first for instant display
-      setIsLoadingFromCache(true);
-      const cachedLogs = await getCachedFridgeLogs();
+      const cachedLogs = await readFridgeDayCache(requestedRestaurantId, requestedDate);
+      if (gen !== fetchGen.current) return;
       if (cachedLogs && cachedLogs.length > 0) {
-        console.log(`📱 Loaded ${cachedLogs.length} fridge logs from cache`);
-        setLogs(cachedLogs);
-        setIsLoadingFromCache(false);
-        
-        // Initialize temp inputs with cached values
-        const initialInputs = {};
-        cachedLogs.forEach(log => {
-          initialInputs[`${log.id}_AM`] = log.temperatureAM || '';
-          initialInputs[`${log.id}_PM`] = log.temperaturePM || '';
-        });
-        setTempInputs(initialInputs);
-      } else {
+        setIsLoadingFromCache(true);
+        publishRows(cachedLogs);
+        setLoading(false);
         setIsLoadingFromCache(false);
       }
-      
-      // If offline, only show cached data
+
       if (isOffline) {
-        console.log('� Offline mode: showing cached fridge logs only');
+        if (!cachedLogs || cachedLogs.length === 0) {
+          const fallback = await getCachedFridgeLogs();
+          if (gen !== fetchGen.current) return;
+          if (fallback && fallback.length > 0) publishRows(fallback);
+        }
         return;
       }
-      
-      console.log('�🔍 Fetching fridge logs for restaurant:', restaurantId);
-      
-      const startOfDay = new Date(selectedDate);
-      startOfDay.setHours(0, 0, 0, 0);
-      const endOfDay = new Date(selectedDate);
-      endOfDay.setHours(23, 59, 59, 999);
-      
-      const [masterFridges, allLogsSnapshot] = await Promise.all([
-        fetchFridgeListFromFridgelogs(restaurantId, null),
-        getDocs(getRestaurantCollection(restaurantId, 'fridgelogs')),
-      ]);
-      
-      const logsByFridgeName = new Map();
-      allLogsSnapshot.docs.forEach(docSnap => {
-        const data = docSnap.data();
-        const logDate = data.createdAt;
-        const fridgeName = data.fridgeName || data.name || 'Unknown Fridge';
-        const fridgeKey = fridgeName.toLowerCase();
-        let include = false;
-        if (!logDate) {
-          include = true;
-        } else {
-          try {
-            let logDateTime;
-            if (typeof logDate.toDate === 'function') logDateTime = logDate.toDate();
-            else if (logDate instanceof Date) logDateTime = logDate;
-            else logDateTime = new Date(logDate);
-            include = !isNaN(logDateTime.getTime()) && logDateTime >= startOfDay && logDateTime <= endOfDay;
-          } catch {
-            include = true;
-          }
-        }
-        if (include) {
-          const hasData = (data.temperatureAM && String(data.temperatureAM).trim() !== '') || 
-                         (data.temperaturePM && String(data.temperaturePM).trim() !== '') || data.done === true;
-          const existing = logsByFridgeName.get(fridgeKey);
-          if (!existing || (hasData && !existing.hasData)) {
-            logsByFridgeName.set(fridgeKey, {
-              id: docSnap.id,
-              fridgeName,
-              fridgeId: data.fridgeId || docSnap.id,
-              fridgeType: data.fridgeType || 'fridge',
-              temperatureAM: data.temperatureAM || '',
-              temperaturePM: data.temperaturePM || '',
-              createdAt: data.createdAt,
-              done: data.done || false,
-              isNew: false,
-              hasData,
-            });
-          }
-        }
-      });
-      
-      const filteredLogsForDate = masterFridges.map((fridge) => {
-        const key = (fridge.fridgeName || '').toLowerCase();
-        const logForDate = logsByFridgeName.get(key);
-        if (logForDate) {
-          const { hasData, ...log } = logForDate;
-          return log;
-        }
-        return {
-          id: fridge.id,
-          fridgeName: fridge.fridgeName,
-          fridgeId: fridge.fridgeId || fridge.id,
-          fridgeType: fridge.fridgeType || 'fridge',
-          temperatureAM: '',
-          temperaturePM: '',
-          createdAt: null,
-          done: false,
-          isNew: true,
-        };
-      });
-      filteredLogsForDate.sort((a, b) => (a.fridgeName || '').toLowerCase().localeCompare((b.fridgeName || '').toLowerCase()));
 
-      setLogs(filteredLogsForDate);
-      await cacheFridgeLogsOffline(filteredLogsForDate);
-      
-      // Initialize temp inputs with current values
-      const initialInputs = {};
-      filteredLogsForDate.forEach(log => {
-        initialInputs[`${log.id}_AM`] = log.temperatureAM || '';
-        initialInputs[`${log.id}_PM`] = log.temperaturePM || '';
-      });
-      setTempInputs(initialInputs);
-    } catch (error) {
-      console.error('❌ Error fetching fridge logs:', error);
-      
-      // On error, try to load from cache
-      const cachedLogs = await getCachedFridgeLogs();
-      if (cachedLogs && cachedLogs.length > 0) {
-        console.log('📱 Fallback to cached fridge logs after error');
-        setLogs(cachedLogs);
+      let roster = null;
+      let rosterIsComplete = false;
+      if (rosterRef.current && rosterRestaurantRef.current === requestedRestaurantId && rosterCompleteRef.current) {
+        roster = rosterRef.current;
+        rosterIsComplete = true;
       } else {
-        setLogs([]);
+        const cachedRoster = await readFridgeRosterCache(requestedRestaurantId);
+        if (gen !== fetchGen.current) return;
+        if (cachedRoster && cachedRoster.length > 0) {
+          roster = cachedRoster;
+          rosterRef.current = cachedRoster;
+          rosterRestaurantRef.current = requestedRestaurantId;
+          rosterCompleteRef.current = true;
+          rosterIsComplete = true;
+        }
+      }
+
+      if (!roster) {
+        roster = await fetchFridgesFromFridgesCollection(requestedRestaurantId);
+        if (gen !== fetchGen.current) return;
+      }
+
+      if ((!cachedLogs || cachedLogs.length === 0) && roster.length > 0) {
+        publishRows(roster.map(blankLogFromFridge));
+        setLoading(false);
+      }
+
+      const daySnapshot = await queryFridgeLogsForDay(requestedRestaurantId, requestedDate);
+      if (gen !== fetchGen.current) return;
+
+      const rows = mergeRosterWithDayLogs(roster, daySnapshot.docs);
+      publishRows(rows);
+      await writeFridgeDayCache(requestedRestaurantId, requestedDate, rows);
+      await cacheFridgeLogsOffline(rows);
+
+      if (!rosterIsComplete || refreshRoster) {
+        const dayDocs = daySnapshot.docs;
+        const scanGen = gen;
+        void (async () => {
+          try {
+            const fullList = await fetchFridgeListFromFridgelogs(requestedRestaurantId, null);
+            if (scanGen !== fetchGen.current) return;
+            const normalized = fullList.map(toRosterEntry);
+            rosterRef.current = normalized;
+            rosterRestaurantRef.current = requestedRestaurantId;
+            rosterCompleteRef.current = true;
+            await writeFridgeRosterCache(requestedRestaurantId, normalized);
+            const completed = mergeRosterWithDayLogs(normalized, dayDocs);
+            publishRows(completed, { preserveTyped: true });
+            await writeFridgeDayCache(requestedRestaurantId, requestedDate, completed);
+            await cacheFridgeLogsOffline(completed);
+          } catch (scanError) {
+            console.warn("Fridge roster refresh failed:", scanError);
+          }
+        })();
+      }
+    } catch (error) {
+      console.error("❌ Error fetching fridge logs:", error);
+      if (gen !== fetchGen.current) return;
+      const cachedLogs = await readFridgeDayCache(requestedRestaurantId, requestedDate);
+      if (cachedLogs && cachedLogs.length > 0) {
+        publishRows(cachedLogs);
+      } else {
+        const fallback = await getCachedFridgeLogs();
+        if (fallback && fallback.length > 0) publishRows(fallback);
+        else setLogs([]);
       }
     }
   };
 
   useEffect(() => {
+    let active = true;
     isInitialFocus.current = true;
     const loadInitialData = async () => {
-      setLoading(true);
+      const cachedLogs = await readFridgeDayCache(restaurantId, selectedDate);
+      if (!active) return;
+      if (!cachedLogs || cachedLogs.length === 0) {
+        setLoading(true);
+      }
       await fetchLogs();
-      setLoading(false);
+      if (active) setLoading(false);
     };
-    
-    loadInitialData();
+
+    if (restaurantId) loadInitialData();
+    return () => {
+      active = false;
+    };
   }, [restaurantId, selectedDate]);
 
   useFocusEffect(
@@ -217,14 +361,15 @@ export default function FridgeTempLogsScreen({ navigation }) {
         isInitialFocus.current = false;
         return;
       }
-      fetchLogs();
+      fetchLogs({ refreshRoster: true });
     }, [restaurantId, selectedDate])
   );
 
   // Handle pull-to-refresh
   const handleRefresh = async () => {
     setRefreshing(true);
-    await fetchLogs();
+    rosterCompleteRef.current = false;
+    await fetchLogs({ refreshRoster: true });
     setRefreshing(false);
   };
 
@@ -425,7 +570,7 @@ export default function FridgeTempLogsScreen({ navigation }) {
         const fridgeLogsCollection = getRestaurantCollection(restaurantId, "fridgelogs");
         let allDocs = [];
         try {
-          const snap = await getDocs(fridgeLogsCollection);
+          const snap = await queryFridgeLogsForDay(restaurantId, selectedDate);
           allDocs = snap.docs;
         } catch (_) {
           allDocs = [];
@@ -478,10 +623,11 @@ export default function FridgeTempLogsScreen({ navigation }) {
         }
 
         setLogs(updatedLogs);
+        await writeFridgeDayCache(restaurantId, selectedDate, updatedLogs);
         await cacheFridgeLogsOffline(updatedLogs);
       } else {
         const fridgeLogsCollection = getRestaurantCollection(restaurantId, "fridgelogs");
-        const allLogsSnapshot = await getDocs(fridgeLogsCollection);
+        const allLogsSnapshot = await queryFridgeLogsForDay(restaurantId, selectedDate);
 
         for (const { fridgeDoc, finalAM, finalPM } of pending) {
           const base = buildSavePayload(fridgeDoc, finalAM, finalPM);
