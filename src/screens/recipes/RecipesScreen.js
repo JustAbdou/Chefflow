@@ -28,8 +28,8 @@ const CATEGORY_PAGE = 60
 const INDEX_CONCURRENCY = 3
 const DELTA_OVERLAP_MS = 2 * 60 * 1000
 
-function byUpdated(a, b) {
-  return (b.updatedAt || 0) - (a.updatedAt || 0) || (a.name || "").localeCompare(b.name || "")
+function byCreated(a, b) {
+  return (b.createdAt || 0) - (a.createdAt || 0) || (a.name || "").localeCompare(b.name || "")
 }
 
 async function mapPool(list, concurrency, worker) {
@@ -247,6 +247,7 @@ function RecipesScreen() {
   const [refreshing, setRefreshing] = useState(false)
   const [categoryLoading, setCategoryLoading] = useState(false)
   const [indexComplete, setIndexComplete] = useState(false)
+  const [listSettled, setListSettled] = useState(false)
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE)
 
   const restaurantIdRef = useRef(restaurantId)
@@ -326,6 +327,11 @@ function RecipesScreen() {
       try {
         await readCategorySummaries(restaurantIdRef.current, category.name, isStale, (summaries, done) => {
           if (isStale()) return
+          const hadRows = itemsRef.current.some((item) => item.category === category.name)
+          if (done && summaries.length === 0 && hadRows) {
+            failed = true
+            return
+          }
           applyCategory(category.name, summaries, done, readStartedAt)
           if (done) persistList()
         })
@@ -338,6 +344,7 @@ function RecipesScreen() {
     if (isStale()) return
     if (failed) {
       setLoading(false)
+      setListSettled(true)
       await persistList({ complete: false })
       return
     }
@@ -379,9 +386,11 @@ function RecipesScreen() {
   useEffect(() => {
     if (!restaurantId) {
       setLoading(false)
+      setListSettled(true)
       return undefined
     }
 
+    setListSettled(false)
     const session = ++sessionRef.current
     let active = true
     let started = false
@@ -431,6 +440,7 @@ function RecipesScreen() {
           started = true
           if (!getNetworkStatus()) {
             setLoading(false)
+            setListSettled(true)
             return
           }
           const run = runRef.current
@@ -471,7 +481,10 @@ function RecipesScreen() {
       },
       (error) => {
         console.warn("Recipe category listener failed:", error?.message || error)
-        if (!isStale()) setLoading(false)
+        if (!isStale()) {
+          setLoading(false)
+          setListSettled(true)
+        }
       }
     )
 
@@ -579,7 +592,7 @@ function RecipesScreen() {
       if (!inTab) return false
       if (selectedCategory !== "All Recipes" && item.category !== selectedCategory) return false
       return true
-    }).sort(byUpdated)
+    }).sort(byCreated)
   }, [items, archivedNames, activeTab, selectedCategory])
 
   const visibleRecipes = useMemo(() => {
@@ -601,7 +614,7 @@ function RecipesScreen() {
     : `${libraryItems.length} ${activeTab === "archived" ? "Archived " : ""}Recipes`
 
   const searching = search.trim().length > 0 && visibleRecipes.length === 0 && !indexComplete
-  const showLoading = !searching && visibleRecipes.length === 0 && (loading || categoryLoading || !indexComplete)
+  const showLoading = !searching && visibleRecipes.length === 0 && !listSettled && (loading || categoryLoading || !indexComplete)
   const showEmptySearch = search.trim().length > 0 && visibleRecipes.length === 0 && indexComplete
   const showLoadMore = search.trim().length === 0
     && selectedCategory === "All Recipes"

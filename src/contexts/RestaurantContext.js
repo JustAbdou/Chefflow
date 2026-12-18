@@ -57,6 +57,7 @@ export const RestaurantProvider = ({ children }) => {
       setUser(currentUser);
       console.log('Current user information:', currentUser);
       if (currentUser) {
+        let selectedRestaurantId = null;
         try {
           // Ensure Firestore network is enabled
           await enableNetwork(db);
@@ -118,7 +119,7 @@ export const RestaurantProvider = ({ children }) => {
           console.log('Available restaurants:', restaurants);
 
           // Step 5: Read AsyncStorage for active restaurant
-          let selectedRestaurantId = primaryId;
+          selectedRestaurantId = primaryId;
           try {
             const savedRestaurantId = await AsyncStorage.getItem(CURRENT_RESTAURANT_ID_KEY);
             if (savedRestaurantId && uniqueIds.includes(savedRestaurantId)) {
@@ -163,7 +164,22 @@ export const RestaurantProvider = ({ children }) => {
           }
         } catch (error) {
           console.error('Error verifying restaurant ID:', error);
-          setActiveRestaurantId(null);
+          let fallbackId = selectedRestaurantId;
+          if (!fallbackId) {
+            try {
+              fallbackId = await AsyncStorage.getItem(CURRENT_RESTAURANT_ID_KEY);
+            } catch (storageError) {
+              console.warn('Error reading saved restaurant after verification failure:', storageError);
+            }
+          }
+          if (fallbackId) {
+            setActiveRestaurantId(fallbackId);
+            loadRecipeListCache(fallbackId).catch((cacheError) => {
+              console.warn('Recipe list cache preload failed:', cacheError);
+            });
+          } else {
+            setActiveRestaurantId(null);
+          }
         }
       } else {
         setActiveRestaurantId(null);

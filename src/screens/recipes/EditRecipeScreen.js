@@ -252,6 +252,7 @@ export default function EditRecipeScreen({ route, navigation }) {
         ingredients,
         image: uploadedImages,
         thumbs: uploadedThumbs,
+        createdAt: initialRecipe?.createdAt,
         updatedAt: new Date(),
       }, category);
 

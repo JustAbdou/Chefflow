@@ -6,6 +6,7 @@ import { fetchActiveCategories, fetchArchivedCategories } from './categoryHelper
 const CACHE_KEY_PREFIX = 'RECIPES_CACHE';
 const CACHE_TIMESTAMP_PREFIX = 'RECIPES_CACHE_TIMESTAMP';
 const LIST_CACHE_PREFIX = 'RECIPE_LIST_CACHE_V2';
+const LIST_SORT_VERSION = 2;
 const CACHE_EXPIRY = 24 * 60 * 60 * 1000; // 24 hours
 const PLACEHOLDER_RECIPE_IMAGE = "https://placehold.co/200x200?text=No+Image";
 
@@ -301,10 +302,17 @@ const emptyListCache = () => ({
 
 function timestampMillis(value) {
   if (!value) return 0;
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string") {
+    const numeric = Number(value);
+    if (value.trim() !== "" && Number.isFinite(numeric) && numeric > 0) return numeric;
+    const parsed = Date.parse(value);
+    return Number.isNaN(parsed) ? 0 : parsed;
+  }
   if (typeof value.toMillis === "function") return value.toMillis();
-  if (typeof value.seconds === "number") return value.seconds * 1000;
+  if (typeof value.seconds === "number") return value.seconds * 1000 + Math.floor((value.nanoseconds || 0) / 1e6);
+  if (typeof value._seconds === "number") return value._seconds * 1000;
   if (value instanceof Date) return value.getTime();
-  if (typeof value === "number") return value;
   return 0;
 }
 
@@ -331,6 +339,7 @@ export function summarizeRecipe(id, data, categoryName) {
     category: categoryName,
     thumb: recipeThumb(data),
     archived: data?.archived === true,
+    createdAt: timestampMillis(data?.createdAt),
     updatedAt: timestampMillis(data?.updatedAt) || timestampMillis(data?.createdAt),
     searchText: `${name} ${ingredients} ${description} ${categoryName || ""}`.toLowerCase(),
   };
@@ -353,10 +362,12 @@ export async function loadRecipeListCache(restaurantId) {
           return listCacheByRestaurant[restaurantId];
         }
         const parsed = JSON.parse(raw);
+        const items = Array.isArray(parsed.items) ? parsed.items : [];
+        const hasCreationDates = items.every((item) => typeof item.createdAt === "number");
         listCacheByRestaurant[restaurantId] = {
           categories: Array.isArray(parsed.categories) ? parsed.categories : [],
-          items: Array.isArray(parsed.items) ? parsed.items : [],
-          complete: parsed.complete === true,
+          items,
+          complete: parsed.complete === true && parsed.sortVersion === LIST_SORT_VERSION && hasCreationDates,
           savedAt: parsed.savedAt || 0,
           loaded: true,
         };
@@ -384,6 +395,7 @@ export async function saveRecipeListCache(restaurantId, data) {
     categories: data.categories || [],
     items: data.items || [],
     complete: data.complete === true,
+    sortVersion: LIST_SORT_VERSION,
     savedAt: data.savedAt || Date.now(),
     loaded: true,
   };
@@ -393,6 +405,7 @@ export async function saveRecipeListCache(restaurantId, data) {
       categories: next.categories,
       items: next.items,
       complete: next.complete,
+      sortVersion: LIST_SORT_VERSION,
       savedAt: next.savedAt,
     }));
   } catch (error) {
@@ -409,7 +422,12 @@ export async function upsertRecipeListItems(restaurantId, summaries) {
     if (!summary?.id) return;
     const removedAt = removedRecipeIds[restaurantId]?.get(summary.id) || 0;
     if (removedAt && summary.updatedAt <= removedAt) return;
-    merged.set(`${summary.category}:${summary.id}`, summary);
+    const key = `${summary.category}:${summary.id}`;
+    const previous = merged.get(key);
+    merged.set(key, {
+      ...summary,
+      createdAt: summary.createdAt || previous?.createdAt || 0,
+    });
   });
   await saveRecipeListCache(restaurantId, {
     ...current,
@@ -465,7 +483,11 @@ export function mergeCategorySummaries(existingItems, summaries, categoryName, r
       merged.push(existing);
       return;
     }
-    merged.push(summary);
+    merged.push(
+      summary.createdAt || !existing?.createdAt
+        ? summary
+        : { ...summary, createdAt: existing.createdAt }
+    );
   });
 
   existingForCategory.forEach((item) => {
