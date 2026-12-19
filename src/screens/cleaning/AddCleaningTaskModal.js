@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect } from "react"
 import {
   View,
   Text,
@@ -10,98 +10,95 @@ import {
   Platform,
   ScrollView,
   Alert,
-} from "react-native";
-import { Ionicons } from "@expo/vector-icons";
-import { Colors } from "../../constants/Colors";
-import { Typography } from "../../constants/Typography";
-import { Spacing } from "../../constants/Spacing";
-import { DAYS_OF_WEEK } from "../../utils/cleaningHelpers";
+} from "react-native"
+import { Ionicons } from "@expo/vector-icons"
+import { Colors } from "../../constants/Colors"
+import { Typography } from "../../constants/Typography"
+import { Spacing } from "../../constants/Spacing"
+import { CLEANING_FREQUENCIES, DAYS_OF_WEEK, frequencyLabel, taskFrequency } from "../../utils/cleaningHelpers"
 
 export default function AddCleaningTaskModal({
   visible,
   onClose,
   onSave,
-  date,
   editingTask,
   onDelete,
 }) {
-  const [taskName, setTaskName] = useState("");
-  const [selectedDays, setSelectedDays] = useState([]);
-  const [saving, setSaving] = useState(false);
+  const [taskName, setTaskName] = useState("")
+  const [frequency, setFrequency] = useState("daily")
+  const [selectedDays, setSelectedDays] = useState([])
+  const [saving, setSaving] = useState(false)
 
-  const isEdit = !!editingTask?.id;
+  const isEdit = !!editingTask?.id
 
   useEffect(() => {
-    if (!visible) return;
+    if (!visible) return
     if (editingTask) {
-      setTaskName(editingTask.taskName || editingTask.name || "");
-      setSelectedDays(Array.isArray(editingTask.daysOfWeek) ? [...editingTask.daysOfWeek] : []);
+      setTaskName(editingTask.taskName || editingTask.name || "")
+      setFrequency(taskFrequency(editingTask))
+      setSelectedDays(Array.isArray(editingTask.daysOfWeek) ? [...editingTask.daysOfWeek] : [])
     } else {
-      setTaskName("");
-      setSelectedDays([]);
+      setTaskName("")
+      setFrequency("daily")
+      setSelectedDays([])
     }
-    setSaving(false);
-  }, [visible, editingTask]);
+    setSaving(false)
+  }, [visible, editingTask])
 
   const toggleDay = (day) => {
-    setSelectedDays((prev) =>
-      prev.includes(day) ? prev.filter((d) => d !== day) : [...prev, day]
-    );
-  };
+    setSelectedDays((prev) => (prev.includes(day) ? prev.filter((item) => item !== day) : [...prev, day]))
+  }
 
   const handleSave = async () => {
-    const name = taskName.trim();
-    if (!name) return;
-    if (selectedDays.length === 0) return;
-    setSaving(true);
+    const name = taskName.trim()
+    if (!name) return
+    if (frequency === "daily" && selectedDays.length === 0) return
+    setSaving(true)
     try {
       await onSave({
         taskName: name,
-        daysOfWeek: selectedDays,
+        frequency,
+        daysOfWeek: frequency === "daily" ? selectedDays : [],
         id: editingTask?.id,
-      });
-      onClose();
-    } catch (e) {
-      console.error(e);
-      Alert.alert("Error", "Could not save task.");
+      })
+      onClose()
+    } catch (error) {
+      console.error(error)
+      Alert.alert("Error", "Could not save task.")
     } finally {
-      setSaving(false);
+      setSaving(false)
     }
-  };
+  }
 
   const handleDelete = () => {
-    if (!editingTask?.id || !onDelete) return;
-    Alert.alert("Delete task", "Remove this recurring task?", [
+    if (!editingTask?.id || !onDelete) return
+    Alert.alert("Delete task", "Remove this task? Completed records stay in past checklists.", [
       { text: "Cancel", style: "cancel" },
       {
         text: "Delete",
         style: "destructive",
         onPress: async () => {
           try {
-            await onDelete(editingTask.id);
-            onClose();
-          } catch (e) {
-            Alert.alert("Error", "Could not delete.");
+            await onDelete(editingTask.id)
+            onClose()
+          } catch (error) {
+            Alert.alert("Error", "Could not delete.")
           }
         },
       },
-    ]);
-  };
+    ])
+  }
 
-  const canSave = taskName.trim().length > 0 && selectedDays.length > 0;
+  const canSave = taskName.trim().length > 0 && (frequency !== "daily" || selectedDays.length > 0)
 
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
-      <KeyboardAvoidingView
-        behavior={Platform.OS === "ios" ? "padding" : undefined}
-        style={{ flex: 1 }}
-      >
+      <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined} style={{ flex: 1 }}>
         <TouchableOpacity style={styles.overlay} activeOpacity={1} onPress={onClose} />
         <View style={styles.modal}>
           <View style={styles.header}>
             <View style={styles.titleContainer}>
               <Text style={styles.title}>{isEdit ? "Edit cleaning task" : "Add cleaning task"}</Text>
-              {date ? <Text style={styles.date}>{date}</Text> : null}
             </View>
             <TouchableOpacity onPress={onClose} hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}>
               <Ionicons name="close" size={28} color={Colors.textPrimary} />
@@ -118,23 +115,50 @@ export default function AddCleaningTaskModal({
               placeholderTextColor={Colors.gray400}
             />
 
-            <Text style={[styles.label, { marginTop: Spacing.lg }]}>Days of week (at least one)</Text>
+            <Text style={[styles.label, { marginTop: Spacing.lg }]}>How often</Text>
             <View style={styles.daysWrap}>
-              {DAYS_OF_WEEK.map((day) => {
-                const on = selectedDays.includes(day);
+              {CLEANING_FREQUENCIES.map((item) => {
+                const on = frequency === item
                 return (
                   <TouchableOpacity
-                    key={day}
+                    key={item}
                     style={[styles.dayChip, on && styles.dayChipOn]}
-                    onPress={() => toggleDay(day)}
+                    onPress={() => setFrequency(item)}
                     activeOpacity={0.8}
                   >
-                    <Text style={[styles.dayChipText, on && styles.dayChipTextOn]}>{day.slice(0, 3)}</Text>
+                    <Text style={[styles.dayChipText, on && styles.dayChipTextOn]}>{frequencyLabel(item)}</Text>
                   </TouchableOpacity>
-                );
+                )
               })}
             </View>
-            <Text style={styles.hint}>Full days: {selectedDays.join(", ") || "None"}</Text>
+
+            {frequency === "daily" ? (
+              <>
+                <Text style={[styles.label, { marginTop: Spacing.lg }]}>Days of week (at least one)</Text>
+                <View style={styles.daysWrap}>
+                  {DAYS_OF_WEEK.map((day) => {
+                    const on = selectedDays.includes(day)
+                    return (
+                      <TouchableOpacity
+                        key={day}
+                        style={[styles.dayChip, on && styles.dayChipOn]}
+                        onPress={() => toggleDay(day)}
+                        activeOpacity={0.8}
+                      >
+                        <Text style={[styles.dayChipText, on && styles.dayChipTextOn]}>{day.slice(0, 3)}</Text>
+                      </TouchableOpacity>
+                    )
+                  })}
+                </View>
+                <Text style={styles.hint}>{selectedDays.join(", ") || "Choose at least one day"}</Text>
+              </>
+            ) : (
+              <Text style={styles.hint}>
+                {frequency === "weekly"
+                  ? "Can be completed any day from Monday to Sunday."
+                  : "Can be completed any day this month."}
+              </Text>
+            )}
           </ScrollView>
 
           {isEdit && onDelete ? (
@@ -153,7 +177,7 @@ export default function AddCleaningTaskModal({
         </View>
       </KeyboardAvoidingView>
     </Modal>
-  );
+  )
 }
 
 const styles = StyleSheet.create({
@@ -175,7 +199,6 @@ const styles = StyleSheet.create({
   },
   titleContainer: { flex: 1, paddingRight: Spacing.sm },
   title: { fontSize: Typography.xl, fontFamily: Typography.fontBold, color: Colors.textPrimary },
-  date: { fontSize: Typography.sm, color: Colors.textSecondary, marginTop: 4 },
   label: { fontSize: Typography.base, color: Colors.textSecondary, marginBottom: Spacing.sm },
   input: {
     fontSize: Typography.lg,
@@ -200,7 +223,7 @@ const styles = StyleSheet.create({
   dayChipOn: { backgroundColor: Colors.primary, borderColor: Colors.primary },
   dayChipText: { fontFamily: Typography.fontMedium, color: Colors.textSecondary, fontSize: 14 },
   dayChipTextOn: { color: "#fff" },
-  hint: { fontSize: 12, color: Colors.textSecondary, marginTop: Spacing.sm, marginBottom: Spacing.md },
+  hint: { fontSize: 13, color: Colors.textSecondary, marginTop: Spacing.sm, marginBottom: Spacing.md, lineHeight: 18 },
   deleteBtn: { paddingVertical: 12, alignItems: "center", marginBottom: Spacing.sm },
   deleteBtnText: { color: "#dc2626", fontFamily: Typography.fontMedium, fontSize: 16 },
   addButton: {
@@ -212,4 +235,4 @@ const styles = StyleSheet.create({
   },
   addButtonDisabled: { opacity: 0.45 },
   addButtonText: { color: "#fff", fontFamily: Typography.fontBold, fontSize: 18 },
-});
+})

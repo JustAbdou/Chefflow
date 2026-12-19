@@ -9,6 +9,7 @@ import {
   TouchableOpacity,
   ScrollView,
   ActivityIndicator,
+  Alert,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
@@ -22,6 +23,13 @@ import { useRestaurant } from "../../contexts/RestaurantContext";
 import { getRestaurantCollection, getRestaurantDoc } from "../../utils/firestoreHelpers";
 import { auth } from "../../../firebase";
 import AddCleaningTaskModal from "./AddCleaningTaskModal";
+import {
+  CLEANING_FREQUENCIES,
+  compareCleaningTasks,
+  frequencyLabel,
+  taskFrequency,
+} from "../../utils/cleaningHelpers";
+import { saveCleaningTaskOrder } from "../../utils/cleaningSync";
 
 export default function CleaningManageTasksScreen({ navigation }) {
   const { restaurantId } = useRestaurant();
@@ -59,22 +67,47 @@ export default function CleaningManageTasksScreen({ navigation }) {
     return () => unsub();
   }, [restaurantId]);
 
-  const handleSave = async ({ taskName, daysOfWeek, id }) => {
+  const handleSave = async ({ taskName, daysOfWeek, frequency, id }) => {
     if (!restaurantId || !auth.currentUser) return;
     const body = {
       taskName: taskName.trim(),
-      daysOfWeek,
+      frequency: frequency || "daily",
+      daysOfWeek: frequency === "daily" ? daysOfWeek : [],
       updatedAt: serverTimestamp(),
     };
     if (id) {
       await updateDoc(getRestaurantDoc(restaurantId, "cleaningTasks", id), body);
     } else {
+      const sameFrequency = tasks.filter((task) => taskFrequency(task) === body.frequency);
+      const sortOrder = sameFrequency.reduce((max, task) => {
+        const value = typeof task.sortOrder === "number" ? task.sortOrder : 0;
+        return Math.max(max, value);
+      }, 0) + 1;
       await addDoc(getRestaurantCollection(restaurantId, "cleaningTasks"), {
         ...body,
+        sortOrder,
         createdAt: serverTimestamp(),
         createdBy: auth.currentUser.uid,
         active: true,
       });
+    }
+  };
+
+  const moveTask = async (task, direction) => {
+    const group = tasks
+      .filter((item) => taskFrequency(item) === taskFrequency(task))
+      .sort(compareCleaningTasks);
+    const index = group.findIndex((item) => item.id === task.id);
+    const target = index + direction;
+    if (index < 0 || target < 0 || target >= group.length) return;
+    const next = [...group];
+    const [item] = next.splice(index, 1);
+    next.splice(target, 0, item);
+    try {
+      await saveCleaningTaskOrder(restaurantId, next);
+    } catch (error) {
+      console.warn("Cleaning reorder failed:", error?.message || error);
+      Alert.alert("Could not reorder", "The list was not saved. Try again.");
     }
   };
 
@@ -91,7 +124,7 @@ export default function CleaningManageTasksScreen({ navigation }) {
         </TouchableOpacity>
         <View style={styles.headerText}>
           <Text style={styles.title}>Manage tasks</Text>
-          <Text style={styles.sub}>Recurring cleaning tasks</Text>
+          <Text style={styles.sub}>Daily, weekly and monthly</Text>
         </View>
       </View>
 
@@ -114,35 +147,66 @@ export default function CleaningManageTasksScreen({ navigation }) {
           <View style={styles.empty}>
             <Ionicons name="list-outline" size={44} color={Colors.gray400} />
             <Text style={styles.emptyTitle}>No tasks yet</Text>
-            <Text style={styles.emptySub}>Add a task and assign days of the week.</Text>
+            <Text style={styles.emptySub}>Add a daily, weekly or monthly task.</Text>
           </View>
         ) : (
-          tasks.map((task) => (
-            <TouchableOpacity
-              key={task.id}
-              style={styles.card}
-              onPress={() => {
-                setEditingTask({
-                  id: task.id,
-                  taskName: task.taskName,
-                  daysOfWeek: task.daysOfWeek || [],
-                });
-                setModalVisible(true);
-              }}
-              activeOpacity={0.75}
-            >
-              <View style={styles.cardIcon}>
-                <Ionicons name="brush-outline" size={22} color={Colors.primary} />
+          CLEANING_FREQUENCIES.map((item) => {
+            const group = tasks.filter((task) => taskFrequency(task) === item).sort(compareCleaningTasks);
+            if (group.length === 0) return null;
+            return (
+              <View key={item} style={styles.group}>
+                <Text style={styles.groupTitle}>{frequencyLabel(item)}</Text>
+                {group.map((task, index) => {
+                  const detail = item === "daily"
+                    ? (task.daysOfWeek || []).join(", ") || "No days assigned"
+                    : item === "weekly"
+                      ? "Any day this week"
+                      : "Any day this month";
+                  return (
+                    <View key={task.id} style={styles.card}>
+                      <TouchableOpacity
+                        style={styles.cardMain}
+                        onPress={() => {
+                          setEditingTask({
+                            id: task.id,
+                            taskName: task.taskName,
+                            daysOfWeek: task.daysOfWeek || [],
+                            frequency: taskFrequency(task),
+                          });
+                          setModalVisible(true);
+                        }}
+                        activeOpacity={0.75}
+                      >
+                      <View style={styles.cardIcon}>
+                        <Ionicons name="brush-outline" size={22} color={Colors.primary} />
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.cardTitle}>{task.taskName || task.name}</Text>
+                        <Text style={styles.cardDays} numberOfLines={2}>{detail}</Text>
+                      </View>
+                      </TouchableOpacity>
+                      <View style={styles.orderBtns}>
+                        <TouchableOpacity
+                          onPress={() => moveTask(task, -1)}
+                          disabled={index === 0}
+                          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                        >
+                          <Ionicons name="chevron-up" size={20} color={index === 0 ? Colors.gray300 : Colors.primary} />
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          onPress={() => moveTask(task, 1)}
+                          disabled={index === group.length - 1}
+                          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                        >
+                          <Ionicons name="chevron-down" size={20} color={index === group.length - 1 ? Colors.gray300 : Colors.primary} />
+                        </TouchableOpacity>
+                      </View>
+                    </View>
+                  );
+                })}
               </View>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.cardTitle}>{task.taskName || task.name}</Text>
-                <Text style={styles.cardDays} numberOfLines={2}>
-                  {(task.daysOfWeek || []).join(", ") || "No days assigned"}
-                </Text>
-              </View>
-              <Ionicons name="chevron-forward" size={20} color={Colors.gray400} />
-            </TouchableOpacity>
-          ))
+            );
+          })
         )}
       </ScrollView>
 
@@ -200,6 +264,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: "#e2e8f0",
   },
+  cardMain: { flex: 1, flexDirection: "row", alignItems: "center" },
   cardIcon: {
     width: 44,
     height: 44,
@@ -211,4 +276,14 @@ const styles = StyleSheet.create({
   },
   cardTitle: { fontFamily: Typography.fontBold, fontSize: 17, color: Colors.textPrimary },
   cardDays: { fontSize: 13, color: Colors.textSecondary, marginTop: 4 },
+  group: { marginBottom: Spacing.lg },
+  groupTitle: {
+    fontFamily: Typography.fontBold,
+    fontSize: 13,
+    color: Colors.textSecondary,
+    textTransform: "uppercase",
+    letterSpacing: 0.4,
+    marginBottom: Spacing.sm,
+  },
+  orderBtns: { marginLeft: Spacing.sm, alignItems: "center", justifyContent: "center", gap: 2 },
 });

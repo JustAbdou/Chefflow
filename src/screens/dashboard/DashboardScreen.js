@@ -10,6 +10,7 @@ import {
   RefreshControl,
   Linking,
   Alert,
+  AppState,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons, MaterialCommunityIcons, Feather, MaterialIcons } from '@expo/vector-icons';
@@ -21,7 +22,16 @@ import { useRestaurant } from "../../contexts/RestaurantContext";
 import { getRestaurantCollection } from "../../utils/firestoreHelpers";
 import { auth, db } from "../../../firebase";
 import { groupPrepItemsByDay } from '../../utils/dateUtils';
-import { getTodayWeekdayName, getLocalDateKey, filterTasksForWeekday } from '../../utils/cleaningHelpers';
+import {
+  buildCleaningRows,
+  cleaningHomeSubtitle,
+  cleaningPeriodStamp,
+  getLocalDateKey,
+  mapCleaningLog,
+  periodQuery,
+  tasksDueForPeriod,
+} from '../../utils/cleaningHelpers';
+import { reconcileCleaningPeriod } from '../../utils/cleaningSync';
 import RestaurantSwitcherModal from '../../components/RestaurantSwitcherModal';
 
 const DashboardScreen = ({ navigation }) => {
@@ -39,8 +49,9 @@ const DashboardScreen = ({ navigation }) => {
   const [refreshing, setRefreshing] = useState(false);
   const [cleaningTodayTotal, setCleaningTodayTotal] = useState(0);
   const [cleaningTodayDone, setCleaningTodayDone] = useState(0);
-  const cleaningScheduledIdsRef = useRef(new Set());
-  const cleaningLogsRef = useRef([]);
+  const [cleaningWeekLeft, setCleaningWeekLeft] = useState(0);
+  const [cleaningMonthLeft, setCleaningMonthLeft] = useState(0);
+  const [cleaningClock, setCleaningClock] = useState(0);
   const openingTaskIdsRef = useRef(new Set());
   const openingLogsRef = useRef([]);
   const closingTaskIdsRef = useRef(new Set());
@@ -62,8 +73,8 @@ const DashboardScreen = ({ navigation }) => {
     setLatestFridgeTemp('--°C');
     setCleaningTodayTotal(0);
     setCleaningTodayDone(0);
-    cleaningScheduledIdsRef.current = new Set();
-    cleaningLogsRef.current = [];
+    setCleaningWeekLeft(0);
+    setCleaningMonthLeft(0);
     openingTaskIdsRef.current = new Set();
     openingLogsRef.current = [];
     closingTaskIdsRef.current = new Set();
@@ -194,15 +205,6 @@ const DashboardScreen = ({ navigation }) => {
     );
 
     const dateKey = getLocalDateKey();
-    const weekday = getTodayWeekdayName();
-    const recountCleaningDone = () => {
-      const ids = cleaningScheduledIdsRef.current;
-      let done = 0;
-      cleaningLogsRef.current.forEach((row) => {
-        if (row.completed === true && ids.has(row.taskId)) done += 1;
-      });
-      setCleaningTodayDone(done);
-    };
     const recountOpeningClosing = () => {
       // Opening: pending = total definitions - completed logs for today
       const openingIds = openingTaskIdsRef.current;
@@ -232,39 +234,6 @@ const DashboardScreen = ({ navigation }) => {
       const closingPending = Math.max(0, closingIds.size - closingDone);
       setTaskCount(closingPending);
     };
-
-    const unsubCleaningTasks = onSnapshot(
-      getRestaurantCollection(restaurantId, 'cleaningTasks'),
-      (snapshot) => {
-        const tasks = snapshot.docs.map((d) => ({ id: d.id, ...d.data() }));
-        const scheduled = filterTasksForWeekday(tasks, weekday);
-        cleaningScheduledIdsRef.current = new Set(scheduled.map((t) => t.id));
-        setCleaningTodayTotal(scheduled.length);
-        recountCleaningDone();
-      },
-      () => {
-        setCleaningTodayTotal(0);
-        cleaningScheduledIdsRef.current = new Set();
-        setCleaningTodayDone(0);
-      }
-    );
-    const unsubCleaningLogs = onSnapshot(
-      query(
-        getRestaurantCollection(restaurantId, 'cleaningTaskLogs'),
-        where('date', '==', dateKey)
-      ),
-      (snapshot) => {
-        cleaningLogsRef.current = snapshot.docs.map((d) => {
-          const data = d.data();
-          return { taskId: data.taskId, completed: data.completed === true };
-        });
-        recountCleaningDone();
-      },
-      () => {
-        cleaningLogsRef.current = [];
-        setCleaningTodayDone(0);
-      }
-    );
 
     // Opening checklist: definitions
     const unsubOpeningTasks = onSnapshot(
@@ -344,10 +313,106 @@ const DashboardScreen = ({ navigation }) => {
       unsubOpeningLogs();
       unsubClosingTasks();
       unsubClosingLogs();
-      unsubCleaningTasks();
-      unsubCleaningLogs();
     };
   }, [restaurantId]);
+
+  useEffect(() => {
+    if (!restaurantId) return undefined;
+    let alive = true;
+    const now = new Date();
+    const tasksRef = { current: [], ready: false };
+    const logsRef = {
+      daily: { current: [], ready: false },
+      weekly: { current: [], ready: false },
+      monthly: { current: [], ready: false },
+    };
+
+    const publish = () => {
+      if (!alive) return;
+      const daily = buildCleaningRows({ frequency: 'daily', date: now, tasks: tasksRef.current, logs: logsRef.daily.current, now });
+      const weekly = buildCleaningRows({ frequency: 'weekly', date: now, tasks: tasksRef.current, logs: logsRef.weekly.current, now });
+      const monthly = buildCleaningRows({ frequency: 'monthly', date: now, tasks: tasksRef.current, logs: logsRef.monthly.current, now });
+      setCleaningTodayTotal(daily.total);
+      setCleaningTodayDone(daily.done);
+      setCleaningWeekLeft(weekly.outstanding);
+      setCleaningMonthLeft(monthly.outstanding);
+    };
+
+    const syncPeriod = (frequency) => {
+      if (!alive || !tasksRef.ready || !logsRef[frequency].ready) return;
+      reconcileCleaningPeriod({
+        restaurantId,
+        frequency,
+        date: now,
+        dueTasks: tasksDueForPeriod(tasksRef.current, frequency, now),
+        logs: logsRef[frequency].current,
+      }).catch((error) => {
+        console.warn('Cleaning roster sync failed:', error?.message || error);
+      });
+    };
+
+    const unsubTasks = onSnapshot(
+      getRestaurantCollection(restaurantId, 'cleaningTasks'),
+      (snapshot) => {
+        tasksRef.current = snapshot.docs.map((docSnap) => ({ id: docSnap.id, ...docSnap.data() }));
+        tasksRef.ready = true;
+        publish();
+        syncPeriod('daily');
+        syncPeriod('weekly');
+        syncPeriod('monthly');
+      },
+      () => {
+        tasksRef.current = [];
+        tasksRef.ready = true;
+        publish();
+      }
+    );
+
+    const listenLogs = (frequency) => {
+      const { field, value } = periodQuery(frequency, now);
+      return onSnapshot(
+        query(getRestaurantCollection(restaurantId, 'cleaningTaskLogs'), where(field, '==', value)),
+        (snapshot) => {
+          logsRef[frequency].current = snapshot.docs.map(mapCleaningLog);
+          logsRef[frequency].ready = true;
+          publish();
+          syncPeriod(frequency);
+        },
+        () => {
+          logsRef[frequency].current = [];
+          logsRef[frequency].ready = true;
+          publish();
+        }
+      );
+    };
+
+    const unsubDaily = listenLogs('daily');
+    const unsubWeekly = listenLogs('weekly');
+    const unsubMonthly = listenLogs('monthly');
+
+    const midnight = new Date(now);
+    midnight.setHours(24, 0, 0, 0);
+    const dayTimer = setTimeout(() => {
+      if (alive) setCleaningClock((value) => value + 1);
+    }, midnight.getTime() - now.getTime() + 500);
+
+    const stamp = cleaningPeriodStamp(now);
+    const appStateSub = AppState.addEventListener('change', (state) => {
+      if (state === 'active' && cleaningPeriodStamp(new Date()) !== stamp) {
+        setCleaningClock((value) => value + 1);
+      }
+    });
+
+    return () => {
+      alive = false;
+      clearTimeout(dayTimer);
+      appStateSub.remove();
+      unsubTasks();
+      unsubDaily();
+      unsubWeekly();
+      unsubMonthly();
+    };
+  }, [restaurantId, cleaningClock]);
 
   // Update stats array to use real-time counts
   const stats = [
@@ -393,9 +458,12 @@ const DashboardScreen = ({ navigation }) => {
     {
       title: 'Cleaning Checklist',
       subtitle:
-        cleaningTodayTotal === 0
-          ? 'Recurring tasks by day of week'
-          : `${cleaningTodayDone}/${cleaningTodayTotal} done today`,
+        cleaningHomeSubtitle({
+          dailyDone: cleaningTodayDone,
+          dailyTotal: cleaningTodayTotal,
+          weekLeft: cleaningWeekLeft,
+          monthLeft: cleaningMonthLeft,
+        }),
       icon: 'brush-outline',
       iconColor: Colors.primary,
       iconType: 'ionicon',
