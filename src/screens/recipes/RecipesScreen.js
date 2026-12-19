@@ -272,6 +272,8 @@ function RecipesScreen() {
   if (seenRestaurantRef.current !== restaurantId) {
     seenRestaurantRef.current = restaurantId
     firstFocusRef.current = true
+    setSelectedCategory("All Recipes")
+    setSearch("")
   }
 
   const publishItems = useCallback((nextItems) => {
