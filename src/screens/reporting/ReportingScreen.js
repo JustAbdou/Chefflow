@@ -15,16 +15,28 @@ import { useIsFocused } from "@react-navigation/native";
 import { useRestaurant } from "../../contexts/RestaurantContext";
 import { getRestaurantCollection } from "../../utils/firestoreHelpers";
 import {
+  addDays,
   buildNoDeliveryByDateKeyFromDocs,
   buildWeeklyComplianceReport,
+  CHECK_STATUS,
+  compareWeeklyScores,
   formatWeekRangeLabel,
   getMondayOfWeek,
   getWeekDateKeys,
+  REPORT_CATEGORY_KEYS,
 } from "../../utils/reportingHelpers";
 import { DELIVERY_DAY_STATUS_COLLECTION } from "../../utils/deliveryDayStatus";
 import { Colors, Spacing, Typography } from "../../constants";
 import { getAndroidTitleMargin } from "../../utils/responsive";
 import useNavigationBar from "../../hooks/useNavigationBar";
+
+const CATEGORY_SHORT_LABELS = {
+  opening: "Opening",
+  closing: "Closing",
+  fridge: "Fridge",
+  delivery: "Delivery",
+  cookingReheating: "C/R",
+};
 
 function masterFridgesFromSnapshot(snap) {
   const byKey = new Map();
@@ -51,24 +63,45 @@ function masterFridgesFromSnapshot(snap) {
   return Array.from(byKey.values());
 }
 
-function weekBounds(weekMonday) {
-  const start = new Date(weekMonday);
+function rangeBounds(startMonday, endSunday) {
+  const start = new Date(startMonday);
   start.setHours(0, 0, 0, 0);
-  const end = new Date(start);
-  end.setDate(end.getDate() + 6);
+  const end = new Date(endSunday);
   end.setHours(23, 59, 59, 999);
   return { start, end };
 }
 
+function statusPillStyle(status) {
+  if (status === CHECK_STATUS.COMPLETE) return styles.pillOk;
+  if (status === CHECK_STATUS.OVERDUE) return styles.pillMiss;
+  if (status === CHECK_STATUS.NOT_APPLICABLE) return styles.pillNa;
+  return styles.pillDue;
+}
+
+function formatScore(scorePercent) {
+  if (scorePercent == null) return "—";
+  return `${Math.round(scorePercent)}%`;
+}
+
+function trendLabel(delta) {
+  if (delta == null) return "No previous week score to compare";
+  if (delta > 0) return `Up ${delta} point${delta === 1 ? "" : "s"} from last week`;
+  if (delta < 0) return `Down ${Math.abs(delta)} point${delta === -1 ? "" : "s"} from last week`;
+  return "Same as last week";
+}
+
 export default function ReportingScreen() {
-  const { restaurantId } = useRestaurant();
+  const { restaurantId, restaurantDisplayName } = useRestaurant();
   const isFocused = useIsFocused();
   const navigationBar = useNavigationBar();
   navigationBar.useHidden();
 
   const [weekMonday, setWeekMonday] = useState(() => getMondayOfWeek(new Date()));
   const [refreshing, setRefreshing] = useState(false);
+  const [reloadNonce, setReloadNonce] = useState(0);
   const [loadingReport, setLoadingReport] = useState(true);
+  const [loadError, setLoadError] = useState(false);
+  const [showWeekDetail, setShowWeekDetail] = useState(false);
 
   const [openingTaskIds, setOpeningTaskIds] = useState(() => new Set());
   const [closingTaskIds, setClosingTaskIds] = useState(() => new Set());
@@ -82,10 +115,14 @@ export default function ReportingScreen() {
 
   const todayMonday = getMondayOfWeek(new Date());
   const canGoNextWeek = weekMonday.getTime() < todayMonday.getTime();
+  const previousMonday = useMemo(() => addDays(weekMonday, -7), [weekMonday]);
 
   const weekKeys = useMemo(() => getWeekDateKeys(weekMonday), [weekMonday]);
+  const previousWeekKeys = useMemo(() => getWeekDateKeys(previousMonday), [previousMonday]);
+  const rangeKeys = useMemo(() => [...previousWeekKeys, ...weekKeys], [previousWeekKeys, weekKeys]);
   const weekStartKey = weekKeys[0];
   const weekEndKey = weekKeys[6];
+  const rangeStartKey = previousWeekKeys[0];
   const seenRestaurantRef = useRef(null);
   const seenWeekRef = useRef(weekStartKey);
   const reportUnsubRef = useRef(() => {});
@@ -104,12 +141,15 @@ export default function ReportingScreen() {
       setDeliveryLogDocs([]);
       setDeliveryStatusDocs([]);
       setCoolingReheatingDocs([]);
+      setLoadError(false);
+      setShowWeekDetail(false);
       setLoadingReport(true);
     }
   }
 
   if (seenWeekRef.current !== weekStartKey) {
     seenWeekRef.current = weekStartKey;
+    setShowWeekDetail(false);
     setLoadingReport(true);
   }
 
@@ -123,7 +163,7 @@ export default function ReportingScreen() {
 
   useEffect(() => {
     if (!isFocused || !restaurantId) return undefined;
-    const key = `${restaurantId}|${weekStartKey}`;
+    const key = `${restaurantId}|${weekStartKey}|${reloadNonce}`;
     if (reportKeyRef.current === key) return undefined;
     reportUnsubRef.current();
 
@@ -140,15 +180,25 @@ export default function ReportingScreen() {
       "deliveryStatus",
     ]);
     setLoadingReport(true);
-    const markReady = (key) => {
+    setLoadError(false);
+    const markReady = (readyKey) => {
       if (!alive) return;
-      pending.delete(key);
-      if (pending.size === 0) setLoadingReport(false);
+      pending.delete(readyKey);
+      if (pending.size === 0) {
+        setLoadingReport(false);
+        setRefreshing(false);
+      }
     };
-    const { start, end } = weekBounds(weekMonday);
+    const markFailed = (readyKey) => {
+      if (!alive) return;
+      setLoadError(true);
+      markReady(readyKey);
+    };
+    const weekSunday = addDays(weekMonday, 6);
+    const { start, end } = rangeBounds(previousMonday, weekSunday);
     const startStamp = Timestamp.fromDate(start);
     const endStamp = Timestamp.fromDate(end);
-    const logsInWeek = (collectionName) => query(
+    const logsInRange = (collectionName) => query(
       getRestaurantCollection(restaurantId, collectionName),
       where("createdAt", ">=", startStamp),
       where("createdAt", "<=", endStamp)
@@ -162,11 +212,7 @@ export default function ReportingScreen() {
           setOpeningTaskIds(new Set(snap.docs.map((docSnap) => docSnap.id)));
           markReady("opening");
         },
-        () => {
-          if (!alive) return;
-          setOpeningTaskIds(new Set());
-          markReady("opening");
-        }
+        () => markFailed("opening")
       ),
       onSnapshot(
         getRestaurantCollection(restaurantId, "closinglist"),
@@ -175,16 +221,12 @@ export default function ReportingScreen() {
           setClosingTaskIds(new Set(snap.docs.map((docSnap) => docSnap.id)));
           markReady("closing");
         },
-        () => {
-          if (!alive) return;
-          setClosingTaskIds(new Set());
-          markReady("closing");
-        }
+        () => markFailed("closing")
       ),
       onSnapshot(
         query(
           getRestaurantCollection(restaurantId, "openingChecklistLogs"),
-          where("date", ">=", weekStartKey),
+          where("date", ">=", rangeStartKey),
           where("date", "<=", weekEndKey)
         ),
         (snap) => {
@@ -199,16 +241,12 @@ export default function ReportingScreen() {
           setOpeningLogsByDate(byDate);
           markReady("openingLogs");
         },
-        () => {
-          if (!alive) return;
-          setOpeningLogsByDate({});
-          markReady("openingLogs");
-        }
+        () => markFailed("openingLogs")
       ),
       onSnapshot(
         query(
           getRestaurantCollection(restaurantId, "closingChecklistLogs"),
-          where("date", ">=", weekStartKey),
+          where("date", ">=", rangeStartKey),
           where("date", "<=", weekEndKey)
         ),
         (snap) => {
@@ -223,11 +261,7 @@ export default function ReportingScreen() {
           setClosingLogsByDate(byDate);
           markReady("closingLogs");
         },
-        () => {
-          if (!alive) return;
-          setClosingLogsByDate({});
-          markReady("closingLogs");
-        }
+        () => markFailed("closingLogs")
       ),
       onSnapshot(
         getRestaurantCollection(restaurantId, "fridges"),
@@ -236,66 +270,46 @@ export default function ReportingScreen() {
           setMasterFridges(masterFridgesFromSnapshot(snap));
           markReady("fridges");
         },
-        () => {
-          if (!alive) return;
-          setMasterFridges([]);
-          markReady("fridges");
-        }
+        () => markFailed("fridges")
       ),
       onSnapshot(
-        logsInWeek("fridgelogs"),
+        logsInRange("fridgelogs"),
         (snap) => {
           if (!alive) return;
           setFridgeLogDocs(snap.docs);
           markReady("fridgeLogs");
         },
-        () => {
-          if (!alive) return;
-          setFridgeLogDocs([]);
-          markReady("fridgeLogs");
-        }
+        () => markFailed("fridgeLogs")
       ),
       onSnapshot(
-        logsInWeek("deliverylogs"),
+        logsInRange("deliverylogs"),
         (snap) => {
           if (!alive) return;
           setDeliveryLogDocs(snap.docs);
           markReady("delivery");
         },
-        () => {
-          if (!alive) return;
-          setDeliveryLogDocs([]);
-          markReady("delivery");
-        }
+        () => markFailed("delivery")
       ),
       onSnapshot(
-        logsInWeek("coolingreheating"),
+        logsInRange("coolingreheating"),
         (snap) => {
           if (!alive) return;
           setCoolingReheatingDocs(snap.docs);
           markReady("cooling");
         },
-        () => {
-          if (!alive) return;
-          setCoolingReheatingDocs([]);
-          markReady("cooling");
-        }
+        () => markFailed("cooling")
       ),
       onSnapshot(
         query(
           getRestaurantCollection(restaurantId, DELIVERY_DAY_STATUS_COLLECTION),
-          where(documentId(), "in", weekKeys)
+          where(documentId(), "in", rangeKeys)
         ),
         (snap) => {
           if (!alive) return;
           setDeliveryStatusDocs(snap.docs);
           markReady("deliveryStatus");
         },
-        () => {
-          if (!alive) return;
-          setDeliveryStatusDocs([]);
-          markReady("deliveryStatus");
-        }
+        () => markFailed("deliveryStatus")
       ),
     ];
 
@@ -305,29 +319,36 @@ export default function ReportingScreen() {
       unsubscribers.forEach((unsubscribe) => unsubscribe());
     };
     return undefined;
-  }, [isFocused, restaurantId, weekMonday, weekStartKey, weekEndKey, weekKeys]);
+  }, [
+    isFocused,
+    restaurantId,
+    weekMonday,
+    weekStartKey,
+    weekEndKey,
+    rangeStartKey,
+    rangeKeys,
+    previousMonday,
+    reloadNonce,
+  ]);
 
   const noDeliveryByDateKey = useMemo(
     () => buildNoDeliveryByDateKeyFromDocs(deliveryStatusDocs),
     [deliveryStatusDocs]
   );
 
-  const report = useMemo(
-    () =>
-      buildWeeklyComplianceReport({
-        weekMonday,
-        openingTaskIds,
-        closingTaskIds,
-        openingLogsByDate,
-        closingLogsByDate,
-        masterFridges,
-        fridgelogDocs: fridgeLogDocs,
-        deliveryLogDocs,
-        noDeliveryByDateKey,
-        coolingReheatingDocs,
-      }),
+  const reportInput = useMemo(
+    () => ({
+      openingTaskIds,
+      closingTaskIds,
+      openingLogsByDate,
+      closingLogsByDate,
+      masterFridges,
+      fridgelogDocs: fridgeLogDocs,
+      deliveryLogDocs,
+      noDeliveryByDateKey,
+      coolingReheatingDocs,
+    }),
     [
-      weekMonday,
       openingTaskIds,
       closingTaskIds,
       openingLogsByDate,
@@ -340,9 +361,20 @@ export default function ReportingScreen() {
     ]
   );
 
+  const report = useMemo(
+    () => buildWeeklyComplianceReport({ weekMonday, ...reportInput }),
+    [weekMonday, reportInput]
+  );
+
+  const previousReport = useMemo(
+    () => buildWeeklyComplianceReport({ weekMonday: previousMonday, ...reportInput }),
+    [previousMonday, reportInput]
+  );
+
   const onRefresh = useCallback(() => {
     setRefreshing(true);
-    setTimeout(() => setRefreshing(false), 400);
+    reportKeyRef.current = "";
+    setReloadNonce((value) => value + 1);
   }, []);
 
   const goPrevWeek = () => {
@@ -360,8 +392,8 @@ export default function ReportingScreen() {
     setWeekMonday(nextMonday);
   };
 
-  const scoreRounded = Math.round(report.scorePercent);
-  const missedCount = report.totalUnits - report.completedUnits;
+  const scoreDelta = compareWeeklyScores(report.scorePercent, previousReport.scorePercent);
+  const scoreRounded = report.scorePercent == null ? null : Math.round(report.scorePercent);
 
   if (!restaurantId) {
     return (
@@ -393,7 +425,7 @@ export default function ReportingScreen() {
             <Ionicons name="chevron-back" size={22} color={Colors.primary} />
           </TouchableOpacity>
           <View style={styles.weekNavCenter}>
-            <Text style={styles.weekNavLabel}>Week of</Text>
+            <Text style={styles.weekNavLabel}>{restaurantDisplayName || "Reporting"}</Text>
             <Text style={styles.weekNavRange}>{formatWeekRangeLabel(weekMonday)}</Text>
           </View>
           <TouchableOpacity
@@ -415,123 +447,140 @@ export default function ReportingScreen() {
             <ActivityIndicator size="large" color={Colors.primary} />
             <Text style={styles.muted}>Loading this week's report</Text>
           </View>
+        ) : loadError ? (
+          <View style={styles.loadingBlock}>
+            <Text style={styles.errorText}>Could not load this week's report.</Text>
+            <Text style={styles.muted}>Pull down to try again.</Text>
+          </View>
         ) : (
         <>
         <View style={styles.scoreCard}>
-          <Text style={styles.scoreCardLabel}>Weekly score</Text>
-          <Text style={styles.scoreValue}>{scoreRounded}%</Text>
+          <Text style={styles.scoreCardLabel}>Compliance so far</Text>
+          <Text style={styles.scoreValue}>{formatScore(report.scorePercent)}</Text>
           <Text style={styles.scoreDetail}>
-            {report.completedUnits} of {report.totalUnits} tasks completed
+            {report.dueCount === 0
+              ? "No checks are due yet this week"
+              : `${report.completedCount} of ${report.dueCount} due checks completed`}
           </Text>
+          <Text style={styles.trendText}>{trendLabel(scoreDelta)}</Text>
         </View>
 
         <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Summary</Text>
-          <View style={styles.summaryCard}>
-            <View style={styles.summaryRow}>
-              <Ionicons name="checkmark-circle" size={20} color={Colors.success} />
-              <Text style={styles.summaryText}>
-                {report.completedUnits} completed task{report.completedUnits === 1 ? "" : "s"} this week
-              </Text>
+          <Text style={styles.sectionTitle}>Needs attention</Text>
+          {report.overdueItems.length === 0 ? (
+            <View style={styles.emptyMissed}>
+              <Ionicons name="checkmark-circle" size={28} color={Colors.success} />
+              <Text style={styles.emptyMissedText}>No overdue checks this week.</Text>
             </View>
-            <View style={styles.summaryRow}>
-              <Ionicons name="alert-circle-outline" size={20} color={Colors.warning} />
-              <Text style={styles.summaryText}>
-                {missedCount} missed task{missedCount === 1 ? "" : "s"} this week
-              </Text>
+          ) : (
+            report.overdueItems.map((item) => (
+              <View key={`${item.dateKey}-${item.category}`} style={styles.missedCard}>
+                <Text style={styles.missedDayTitle}>
+                  {item.weekday} · {item.shortLabel}
+                </Text>
+                <Text style={styles.missedList}>{item.label}</Text>
+              </View>
+            ))
+          )}
+        </View>
+
+        {report.dueTodayItems.length > 0 ? (
+          <View style={styles.section}>
+            <Text style={styles.sectionTitle}>Still due today</Text>
+            <View style={styles.summaryCard}>
+              {report.dueTodayItems.map((item) => (
+                <View key={`today-${item.category}`} style={styles.summaryRow}>
+                  <Ionicons name="time-outline" size={20} color={Colors.activeBlue} />
+                  <Text style={styles.summaryText}>{item.label}</Text>
+                </View>
+              ))}
             </View>
           </View>
-        </View>
+        ) : null}
 
         <View style={styles.section}>
-          <Text style={styles.sectionTitle}>This week overview</Text>
-          {report.days.map((day) => (
-            <View key={day.dateKey} style={styles.dayRow}>
-              <View style={styles.dayRowLeft}>
-                <Text
-                  style={styles.dayWeekday}
-                  numberOfLines={1}
-                  adjustsFontSizeToFit
-                  minimumFontScale={0.82}
-                >
-                  {day.weekday}
-                </Text>
-                <Text style={styles.dayDate} numberOfLines={1}>
-                  {day.shortLabel}
+          <Text style={styles.sectionTitle}>By category</Text>
+          {report.categories.map((category) => (
+            <View key={category.key} style={styles.categoryRow}>
+              <View style={styles.categoryTextWrap}>
+                <Text style={styles.categoryTitle}>{category.label}</Text>
+                <Text style={styles.categoryMeta}>
+                  {category.overdue > 0
+                    ? `${category.overdue} overdue`
+                    : category.notYetDue > 0
+                      ? `${category.notYetDue} not yet due`
+                      : category.notApplicable === 7
+                        ? "Not applicable"
+                        : "On track"}
                 </Text>
               </View>
-              <View style={styles.pills}>
-                <View style={[styles.pill, day.opening ? styles.pillOk : styles.pillMiss]}>
-                  <Text
-                    style={styles.pillText}
-                    numberOfLines={1}
-                    adjustsFontSizeToFit
-                    minimumFontScale={0.72}
-                  >
-                    Opening
-                  </Text>
-                </View>
-                <View style={[styles.pill, day.closing ? styles.pillOk : styles.pillMiss]}>
-                  <Text
-                    style={styles.pillText}
-                    numberOfLines={1}
-                    adjustsFontSizeToFit
-                    minimumFontScale={0.72}
-                  >
-                    Closing
-                  </Text>
-                </View>
-                <View style={[styles.pill, day.fridge ? styles.pillOk : styles.pillMiss]}>
-                  <Text
-                    style={styles.pillText}
-                    numberOfLines={1}
-                    adjustsFontSizeToFit
-                    minimumFontScale={0.72}
-                  >
-                    Fridge
-                  </Text>
-                </View>
-                <View style={[styles.pill, day.delivery ? styles.pillOk : styles.pillMiss]}>
-                  <Text
-                    style={styles.pillText}
-                    numberOfLines={1}
-                    adjustsFontSizeToFit
-                    minimumFontScale={0.72}
-                  >
-                    Delivery
-                  </Text>
-                </View>
-                <View style={[styles.pill, day.cookingReheating ? styles.pillOk : styles.pillMiss]}>
-                  <Text
-                    style={styles.pillText}
-                    numberOfLines={1}
-                    adjustsFontSizeToFit
-                    minimumFontScale={0.72}
-                  >
-                    C/R
-                  </Text>
-                </View>
-              </View>
+              <Text style={styles.categoryScore}>{formatScore(category.scorePercent)}</Text>
             </View>
           ))}
         </View>
 
         <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Missed tasks by day</Text>
-          {report.missedSummaries.length === 0 ? (
-            <View style={styles.emptyMissed}>
-              <Ionicons name="ribbon-outline" size={40} color={Colors.gray300} />
-              <Text style={styles.emptyMissedText}>Every day fully completed — great work.</Text>
-            </View>
-          ) : (
-            report.missedSummaries.map((day) => (
-              <View key={day.dateKey} style={styles.missedCard}>
-                <Text style={styles.missedDayTitle}>
-                  {day.weekday} · {day.shortLabel}
-                </Text>
-                <Text style={styles.missedList}>{day.missed.join(" · ")}</Text>
+          <TouchableOpacity
+            style={styles.detailToggle}
+            onPress={() => setShowWeekDetail((value) => !value)}
+            activeOpacity={0.7}
+          >
+            <Text style={styles.sectionTitleNoMargin}>Week detail</Text>
+            <Ionicons
+              name={showWeekDetail ? "chevron-up" : "chevron-down"}
+              size={20}
+              color={Colors.textSecondary}
+            />
+          </TouchableOpacity>
+          {showWeekDetail ? (
+            <>
+              <View style={styles.legendRow}>
+                <Text style={styles.legendItem}>Green complete</Text>
+                <Text style={styles.legendItem}>Red overdue</Text>
+                <Text style={styles.legendItem}>Blue not yet due</Text>
+                <Text style={styles.legendItem}>Grey not applicable</Text>
               </View>
-            ))
+              {report.days.map((day) => (
+                <View key={day.dateKey} style={styles.dayRow}>
+                  <View style={styles.dayRowLeft}>
+                    <Text
+                      style={styles.dayWeekday}
+                      numberOfLines={1}
+                      adjustsFontSizeToFit
+                      minimumFontScale={0.82}
+                    >
+                      {day.weekday}
+                    </Text>
+                    <Text style={styles.dayDate} numberOfLines={1}>
+                      {day.shortLabel}
+                    </Text>
+                  </View>
+                  <View style={styles.pills}>
+                    {REPORT_CATEGORY_KEYS.map((categoryKey) => (
+                      <View
+                        key={`${day.dateKey}-${categoryKey}`}
+                        style={[styles.pill, statusPillStyle(day.checks[categoryKey])]}
+                      >
+                        <Text
+                          style={styles.pillText}
+                          numberOfLines={1}
+                          adjustsFontSizeToFit
+                          minimumFontScale={0.72}
+                        >
+                          {CATEGORY_SHORT_LABELS[categoryKey]}
+                        </Text>
+                      </View>
+                    ))}
+                  </View>
+                </View>
+              ))}
+            </>
+          ) : (
+            <Text style={styles.detailHint}>
+              {scoreRounded == null
+                ? "Open the week detail to see each day."
+                : `${report.overdueCount} overdue · ${report.dueTodayItems.length} still due today`}
+            </Text>
           )}
         </View>
 
@@ -570,6 +619,12 @@ const styles = StyleSheet.create({
     fontFamily: Typography.fontRegular,
     fontSize: Typography.base,
     color: Colors.textSecondary,
+    textAlign: "center",
+  },
+  errorText: {
+    fontFamily: Typography.fontSemiBold,
+    fontSize: Typography.base,
+    color: Colors.danger,
     textAlign: "center",
   },
   weekNav: {
@@ -630,6 +685,12 @@ const styles = StyleSheet.create({
     color: Colors.textPrimary,
     marginTop: Spacing.xs,
   },
+  trendText: {
+    fontSize: Typography.sm,
+    fontFamily: Typography.fontRegular,
+    color: Colors.textSecondary,
+    marginTop: Spacing.xs,
+  },
   section: {
     paddingHorizontal: Spacing.md,
     marginBottom: Spacing.lg,
@@ -639,6 +700,33 @@ const styles = StyleSheet.create({
     fontFamily: Typography.fontSemiBold,
     color: Colors.textPrimary,
     marginBottom: Spacing.md,
+  },
+  sectionTitleNoMargin: {
+    fontSize: Typography.lg,
+    fontFamily: Typography.fontSemiBold,
+    color: Colors.textPrimary,
+  },
+  detailToggle: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginBottom: Spacing.md,
+  },
+  detailHint: {
+    fontSize: Typography.sm,
+    fontFamily: Typography.fontRegular,
+    color: Colors.textSecondary,
+  },
+  legendRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: Spacing.sm,
+    marginBottom: Spacing.md,
+  },
+  legendItem: {
+    fontSize: Typography.xs,
+    fontFamily: Typography.fontRegular,
+    color: Colors.textSecondary,
   },
   dayRow: {
     flexDirection: "row",
@@ -690,6 +778,12 @@ const styles = StyleSheet.create({
   pillMiss: {
     backgroundColor: "#FEE2E2",
   },
+  pillDue: {
+    backgroundColor: "#DBEAFE",
+  },
+  pillNa: {
+    backgroundColor: Colors.gray200,
+  },
   pillText: {
     fontSize: 9,
     fontFamily: Typography.fontMedium,
@@ -712,6 +806,36 @@ const styles = StyleSheet.create({
     flex: 1,
     fontSize: Typography.base,
     fontFamily: Typography.fontRegular,
+    color: Colors.textPrimary,
+  },
+  categoryRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    backgroundColor: Colors.gray50,
+    borderRadius: 14,
+    paddingVertical: Spacing.md,
+    paddingHorizontal: Spacing.md,
+    marginBottom: Spacing.sm,
+    gap: Spacing.md,
+  },
+  categoryTextWrap: {
+    flex: 1,
+  },
+  categoryTitle: {
+    fontSize: Typography.base,
+    fontFamily: Typography.fontSemiBold,
+    color: Colors.textPrimary,
+  },
+  categoryMeta: {
+    fontSize: Typography.sm,
+    fontFamily: Typography.fontRegular,
+    color: Colors.textSecondary,
+    marginTop: 2,
+  },
+  categoryScore: {
+    fontSize: Typography.lg,
+    fontFamily: Typography.fontBold,
     color: Colors.textPrimary,
   },
   emptyMissed: {

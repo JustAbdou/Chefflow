@@ -1,10 +1,16 @@
 const {onSchedule} = require('firebase-functions/v2/scheduler');
 const {onRequest} = require('firebase-functions/v2/https');
+const {defineSecret} = require('firebase-functions/params');
 const {initializeApp} = require('firebase-admin/app');
 const {getFirestore, FieldValue} = require('firebase-admin/firestore');
+const {sendWeeklyReportsToManagers} = require('./weeklyReportService');
 
 initializeApp();
 const db = getFirestore();
+
+const smtpHost = defineSecret('SMTP_HOST');
+const smtpUser = defineSecret('SMTP_USER');
+const smtpPass = defineSecret('SMTP_PASS');
 
 /**
  * Scheduled function that runs daily at 3 AM London time to delete daily collections
@@ -128,8 +134,25 @@ async function deleteCollectionItems(restaurantId, collectionName, date, mode) {
   }
 }
 
+function londonDateKey(date = new Date()) {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Europe/London',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(date);
+}
+
+function logDateKey(createdAt) {
+  if (!createdAt) return null;
+  const date = typeof createdAt.toDate === 'function' ? createdAt.toDate() : new Date(createdAt);
+  if (Number.isNaN(date.getTime())) return null;
+  return londonDateKey(date);
+}
+
 /**
- * Reset fridge temperature logs (clear AM/PM temperatures and set done: false)
+ * Clear AM/PM temperatures only on fridge logs for the current London day.
+ * Past days keep their recorded temperatures so historical compliance stays intact.
  * @param {string} restaurantId - Restaurant ID
  */
 async function resetFridgeTemperatures(restaurantId) {
@@ -143,12 +166,20 @@ async function resetFridgeTemperatures(restaurantId) {
       console.log('No fridge logs to reset');
       return;
     }
+
+    const todayKey = londonDateKey();
+    const docsToReset = snapshot.docs.filter((doc) => logDateKey(doc.data().createdAt) === todayKey);
     
-    console.log(`Found ${snapshot.size} fridge logs to reset`);
+    if (docsToReset.length === 0) {
+      console.log('No fridge logs for today to reset');
+      return;
+    }
+
+    console.log(`Found ${docsToReset.length} fridge logs to reset`);
     
     const batch = db.batch();
     
-    snapshot.forEach(doc => {
+    docsToReset.forEach(doc => {
       batch.update(doc.ref, {
         temperatureAM: '',
         temperaturePM: '',
@@ -157,7 +188,7 @@ async function resetFridgeTemperatures(restaurantId) {
     });
     
     await batch.commit();
-    console.log(`🧊 Reset ${snapshot.size} fridge temperature logs`);
+    console.log(`🧊 Reset ${docsToReset.length} fridge temperature logs`);
     
   } catch (error) {
     console.error('❌ Error resetting fridge temperatures:', error);
@@ -180,12 +211,20 @@ async function resetDeliveryTemperatures(restaurantId) {
       console.log('No delivery logs to reset');
       return;
     }
+
+    const todayKey = londonDateKey();
+    const docsToReset = snapshot.docs.filter((doc) => logDateKey(doc.data().createdAt) === todayKey);
+
+    if (docsToReset.length === 0) {
+      console.log('No delivery logs for today to reset');
+      return;
+    }
     
-    console.log(`Found ${snapshot.size} delivery logs to reset`);
+    console.log(`Found ${docsToReset.length} delivery logs to reset`);
     
     const batch = db.batch();
     
-    snapshot.forEach(doc => {
+    docsToReset.forEach(doc => {
       batch.update(doc.ref, {
         chilled: '',
         frozen: '',
@@ -194,7 +233,7 @@ async function resetDeliveryTemperatures(restaurantId) {
     });
     
     await batch.commit();
-    console.log(`🚚 Reset ${snapshot.size} delivery temperature logs`);
+    console.log(`🚚 Reset ${docsToReset.length} delivery temperature logs`);
     
   } catch (error) {
     console.error('❌ Error resetting delivery temperatures:', error);
@@ -276,6 +315,31 @@ async function resetOpeningChecklist(restaurantId) {
  * Manual trigger function for testing (can be called via HTTP)
  * Remove this in production or add authentication
  */
+/**
+ * Every Monday at 09:00 Europe/London, email each active manager
+ * one consolidated report for the week that just ended. Recipients and
+ * restaurant access are re-read immediately before each email is generated.
+ */
+exports.weeklyManagerReports = onSchedule({
+  schedule: '0 9 * * 1',
+  timeZone: 'Europe/London',
+  secrets: [smtpHost, smtpUser, smtpPass],
+}, async () => {
+  const summary = await sendWeeklyReportsToManagers(db, {
+    smtp: {
+      host: smtpHost.value(),
+      port: 587,
+      user: smtpUser.value(),
+      pass: smtpPass.value(),
+      from: 'Chefflow Reports <contact@chefflowapp.net>',
+    },
+  });
+  const sent = summary.results.filter((item) => item.sent).length;
+  const skipped = summary.results.length - sent;
+  console.log(`Weekly manager reports for ${summary.weekMonday}: sent ${sent}, skipped ${skipped}`);
+  return null;
+});
+
 exports.manualReset = onRequest(async (req, res) => {
   try {
     console.log('🔧 Manual reset triggered');

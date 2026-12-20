@@ -4,11 +4,29 @@
  * Fridge rules mirror FridgeTempLogsScreen.fetchLogs row shape; a fridge counts complete only when both AM and PM have non-empty saved values (same as both period badges showing "logged").
  * Delivery: at least one deliverylogs doc with createdAt on that local day, or deliverydaystatus/{dateKey}.noDelivery === true (DeliveryTempLogsScreen).
  * Cooking/Reheating: at least one coolingreheating doc with createdAt on that local day (CoolingAndReheatingScreen).
+ *
+ * A check is overdue only after its local calendar day has ended. Incomplete checks for today or a future day are not yet due.
+ * This module has no React Native imports so the same rules can later run in a scheduled email job.
  */
 import { getLocalDateKey } from "./cleaningHelpers";
 
 /** Number of daily compliance categories counted toward the weekly score. */
 export const REPORT_DAILY_CATEGORY_COUNT = 5;
+
+export const CHECK_STATUS = {
+  COMPLETE: "complete",
+  OVERDUE: "overdue",
+  NOT_YET_DUE: "not_yet_due",
+  NOT_APPLICABLE: "not_applicable",
+};
+
+export const REPORT_CATEGORY_KEYS = [
+  "opening",
+  "closing",
+  "fridge",
+  "delivery",
+  "cookingReheating",
+];
 
 export const REPORT_TASK_LABELS = {
   opening: "Opening checks",
@@ -51,6 +69,13 @@ export function formatWeekRangeLabel(weekMonday) {
   const start = formatShortDayLabel(keys[0]);
   const end = formatShortDayLabel(keys[6]);
   return `${start} – ${end}`;
+}
+
+export function addDays(date, days) {
+  const d = new Date(date);
+  d.setHours(0, 0, 0, 0);
+  d.setDate(d.getDate() + days);
+  return d;
 }
 
 /**
@@ -196,9 +221,37 @@ export function isFridgeTempsDayComplete(selectedDate, masterFridges, fridgelogD
   });
 }
 
+function localDateFromKey(dateKey) {
+  const [y, m, day] = dateKey.split("-").map(Number);
+  return new Date(y, m - 1, day);
+}
+
+function statusForCheck({ applicable, complete, dateKey, todayKey }) {
+  if (!applicable) return CHECK_STATUS.NOT_APPLICABLE;
+  if (complete) return CHECK_STATUS.COMPLETE;
+  if (dateKey < todayKey) return CHECK_STATUS.OVERDUE;
+  return CHECK_STATUS.NOT_YET_DUE;
+}
+
+function emptyCategoryTotals() {
+  return {
+    completed: 0,
+    overdue: 0,
+    notYetDue: 0,
+    notApplicable: 0,
+  };
+}
+
+function scoreFromCounts(completed, overdue) {
+  const dueCount = completed + overdue;
+  if (dueCount === 0) return null;
+  return (completed / dueCount) * 100;
+}
+
 /**
  * @param {object} params
  * @param {Date} params.weekMonday
+ * @param {Date} [params.now]
  * @param {Set<string>} params.openingTaskIds
  * @param {Set<string>} params.closingTaskIds
  * @param {Record<string, Record<string, boolean>>} params.openingLogsByDate dateKey -> taskId -> completed
@@ -211,6 +264,7 @@ export function isFridgeTempsDayComplete(selectedDate, masterFridges, fridgelogD
  */
 export function buildWeeklyComplianceReport({
   weekMonday,
+  now = new Date(),
   openingTaskIds,
   closingTaskIds,
   openingLogsByDate,
@@ -222,58 +276,154 @@ export function buildWeeklyComplianceReport({
   coolingReheatingDocs = [],
 }) {
   const dateKeys = getWeekDateKeys(weekMonday);
+  const todayKey = getLocalDateKey(now);
+  const openingApplicable = openingTaskIds && (openingTaskIds.size ?? openingTaskIds.length) > 0;
+  const closingApplicable = closingTaskIds && (closingTaskIds.size ?? closingTaskIds.length) > 0;
+  const fridgeApplicable = Array.isArray(masterFridges) && masterFridges.length > 0;
+
   const days = [];
-  let completedUnits = 0;
-  const totalUnits = dateKeys.length * REPORT_DAILY_CATEGORY_COUNT;
+  const categoryTotals = {};
+  REPORT_CATEGORY_KEYS.forEach((key) => {
+    categoryTotals[key] = emptyCategoryTotals();
+  });
+
+  let completedCount = 0;
+  let overdueCount = 0;
+  let notYetDueCount = 0;
+  let notApplicableCount = 0;
+  const overdueItems = [];
+  const dueTodayItems = [];
 
   for (const dateKey of dateKeys) {
-    const [y, m, day] = dateKey.split("-").map(Number);
-    const localDate = new Date(y, m - 1, day);
-
-    const openingOk = isChecklistDayComplete(openingTaskIds, openingLogsByDate[dateKey] || {});
-    const closingOk = isChecklistDayComplete(closingTaskIds, closingLogsByDate[dateKey] || {});
-    const fridgeOk = isFridgeTempsDayComplete(localDate, masterFridges, fridgelogDocs);
-    const deliveryOk = isDeliveryTempsDayComplete(localDate, deliveryLogDocs, noDeliveryByDateKey);
-    const cookingOk = isCookingReheatingDayComplete(localDate, coolingReheatingDocs);
-
-    if (openingOk) completedUnits += 1;
-    if (closingOk) completedUnits += 1;
-    if (fridgeOk) completedUnits += 1;
-    if (deliveryOk) completedUnits += 1;
-    if (cookingOk) completedUnits += 1;
-
-    const missed = [];
-    if (!openingOk) missed.push(REPORT_TASK_LABELS.opening);
-    if (!closingOk) missed.push(REPORT_TASK_LABELS.closing);
-    if (!fridgeOk) missed.push(REPORT_TASK_LABELS.fridge);
-    if (!deliveryOk) missed.push(REPORT_TASK_LABELS.delivery);
-    if (!cookingOk) missed.push(REPORT_TASK_LABELS.cookingReheating);
-
+    const localDate = localDateFromKey(dateKey);
     const weekday = localDate.toLocaleDateString("en-US", { weekday: "long" });
+    const shortLabel = formatShortDayLabel(dateKey);
+
+    const openingComplete = isChecklistDayComplete(openingTaskIds, openingLogsByDate[dateKey] || {});
+    const closingComplete = isChecklistDayComplete(closingTaskIds, closingLogsByDate[dateKey] || {});
+    const fridgeComplete = isFridgeTempsDayComplete(localDate, masterFridges, fridgelogDocs);
+    const deliveryNotApplicable = noDeliveryByDateKey && noDeliveryByDateKey[dateKey] === true;
+    const deliveryComplete = isDeliveryTempsDayComplete(localDate, deliveryLogDocs, noDeliveryByDateKey);
+    const cookingComplete = isCookingReheatingDayComplete(localDate, coolingReheatingDocs);
+
+    const checks = {
+      opening: statusForCheck({
+        applicable: openingApplicable,
+        complete: openingComplete,
+        dateKey,
+        todayKey,
+      }),
+      closing: statusForCheck({
+        applicable: closingApplicable,
+        complete: closingComplete,
+        dateKey,
+        todayKey,
+      }),
+      fridge: statusForCheck({
+        applicable: fridgeApplicable,
+        complete: fridgeComplete,
+        dateKey,
+        todayKey,
+      }),
+      delivery: statusForCheck({
+        applicable: !deliveryNotApplicable,
+        complete: deliveryComplete,
+        dateKey,
+        todayKey,
+      }),
+      cookingReheating: statusForCheck({
+        applicable: true,
+        complete: cookingComplete,
+        dateKey,
+        todayKey,
+      }),
+    };
+
+    const overdue = [];
+    const dueToday = [];
+
+    REPORT_CATEGORY_KEYS.forEach((key) => {
+      const status = checks[key];
+      const totals = categoryTotals[key];
+      if (status === CHECK_STATUS.COMPLETE) {
+        totals.completed += 1;
+        completedCount += 1;
+      } else if (status === CHECK_STATUS.OVERDUE) {
+        totals.overdue += 1;
+        overdueCount += 1;
+        overdue.push(REPORT_TASK_LABELS[key]);
+        overdueItems.push({
+          dateKey,
+          weekday,
+          shortLabel,
+          category: key,
+          label: REPORT_TASK_LABELS[key],
+        });
+      } else if (status === CHECK_STATUS.NOT_YET_DUE) {
+        totals.notYetDue += 1;
+        notYetDueCount += 1;
+        if (dateKey === todayKey) {
+          dueToday.push(REPORT_TASK_LABELS[key]);
+          dueTodayItems.push({
+            dateKey,
+            weekday,
+            shortLabel,
+            category: key,
+            label: REPORT_TASK_LABELS[key],
+          });
+        }
+      } else {
+        totals.notApplicable += 1;
+        notApplicableCount += 1;
+      }
+    });
 
     days.push({
       dateKey,
       weekday,
-      shortLabel: formatShortDayLabel(dateKey),
-      opening: openingOk,
-      closing: closingOk,
-      fridge: fridgeOk,
-      delivery: deliveryOk,
-      cookingReheating: cookingOk,
-      missed,
-      fullyComplete: missed.length === 0,
+      shortLabel,
+      checks,
+      opening: checks.opening === CHECK_STATUS.COMPLETE,
+      closing: checks.closing === CHECK_STATUS.COMPLETE,
+      fridge: checks.fridge === CHECK_STATUS.COMPLETE,
+      delivery: checks.delivery === CHECK_STATUS.COMPLETE,
+      cookingReheating: checks.cookingReheating === CHECK_STATUS.COMPLETE,
+      overdue,
+      dueToday,
+      missed: overdue,
+      fullyComplete: overdue.length === 0 && dueToday.length === 0,
     });
   }
 
-  const scorePercent = totalUnits > 0 ? (completedUnits / totalUnits) * 100 : 0;
-  const missedSummaries = days.filter((d) => !d.fullyComplete);
+  const dueCount = completedCount + overdueCount;
+  const scorePercent = scoreFromCounts(completedCount, overdueCount);
+  const categories = REPORT_CATEGORY_KEYS.map((key) => ({
+    key,
+    label: REPORT_TASK_LABELS[key],
+    ...categoryTotals[key],
+    dueCount: categoryTotals[key].completed + categoryTotals[key].overdue,
+    scorePercent: scoreFromCounts(categoryTotals[key].completed, categoryTotals[key].overdue),
+  }));
 
   return {
     dateKeys,
     days,
-    completedUnits,
-    totalUnits,
+    completedCount,
+    overdueCount,
+    notYetDueCount,
+    notApplicableCount,
+    dueCount,
+    completedUnits: completedCount,
+    totalUnits: dueCount,
     scorePercent,
-    missedSummaries,
+    categories,
+    overdueItems,
+    dueTodayItems,
+    missedSummaries: days.filter((d) => d.overdue.length > 0),
   };
+}
+
+export function compareWeeklyScores(currentScore, previousScore) {
+  if (currentScore == null || previousScore == null) return null;
+  return Math.round(currentScore) - Math.round(previousScore);
 }
