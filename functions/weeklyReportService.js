@@ -19,6 +19,18 @@ const DELIVERY_DAY_STATUS_COLLECTION = 'deliverydaystatus';
 const DEFAULT_FROM = 'Chefflow Reports <contact@chefflowapp.net>';
 const REPLY_TO = 'contact@chefflowapp.net';
 
+function restaurantDisplayName(restaurantData, restaurantId) {
+  const candidates = [
+    restaurantData && restaurantData.name,
+    restaurantData && restaurantData.Name,
+    restaurantData && restaurantData.restaurantName,
+  ];
+  for (const value of candidates) {
+    if (typeof value === 'string' && value.trim()) return value.trim();
+  }
+  return String(restaurantId || '').replace(/-/g, ' ').trim() || restaurantId;
+}
+
 function escapeHtml(value) {
   return String(value || '')
     .replace(/&/g, '&amp;')
@@ -100,10 +112,12 @@ async function loadRestaurantWeekInput(db, restaurantId, weekMonday) {
       .get(),
   ]);
 
-  const restaurantData = restaurantSnap.exists ? restaurantSnap.data() : {};
+  if (!restaurantSnap.exists) return null;
+
+  const restaurantData = restaurantSnap.data() || {};
   return {
     restaurantId,
-    restaurantName: restaurantData.name || restaurantData.restaurantName || restaurantId,
+    restaurantName: restaurantDisplayName(restaurantData, restaurantId),
     reportInput: {
       openingTaskIds: new Set(openingSnap.docs.map((docSnap) => docSnap.id)),
       closingTaskIds: new Set(closingSnap.docs.map((docSnap) => docSnap.id)),
@@ -120,6 +134,7 @@ async function loadRestaurantWeekInput(db, restaurantId, weekMonday) {
 
 async function buildRestaurantWeeklyReport(db, restaurantId, weekMonday, now = new Date()) {
   const loaded = await loadRestaurantWeekInput(db, restaurantId, weekMonday);
+  if (!loaded) return null;
   const previousMonday = addDays(weekMonday, -7);
   const report = buildWeeklyComplianceReport({
     weekMonday,
@@ -268,16 +283,34 @@ async function verifyRecipientNow(db, uid) {
 }
 
 async function sendWeeklyReportsToManagers(db, {smtp, now = new Date()} = {}) {
-  if (!smtp || !smtp.host || !smtp.user || !smtp.pass) {
+  const smtpConfig = {
+    host: String(smtp && smtp.host || '').trim(),
+    port: smtp && smtp.port ? smtp.port : 587,
+    user: String(smtp && smtp.user || '').trim(),
+    pass: String(smtp && smtp.pass || '').trim(),
+    from: smtp && smtp.from,
+  };
+  if (!smtpConfig.host || !smtpConfig.user || !smtpConfig.pass) {
     throw new Error('SMTP settings are missing. Set SMTP_HOST, SMTP_USER and SMTP_PASS.');
   }
 
   const currentMonday = getMondayOfWeek(now);
   const weekMonday = addDays(currentMonday, -7);
   const usersSnap = await db.collection('users').get();
-  const transporter = createTransport(smtp);
+  const transporter = createTransport(smtpConfig);
   const from = smtp.from || DEFAULT_FROM;
   const results = [];
+  const restaurantReportCache = new Map();
+
+  async function loadRestaurantReport(restaurantId) {
+    if (!restaurantReportCache.has(restaurantId)) {
+      restaurantReportCache.set(
+        restaurantId,
+        await buildRestaurantWeeklyReport(db, restaurantId, weekMonday, now),
+      );
+    }
+    return restaurantReportCache.get(restaurantId);
+  }
 
   for (const userDoc of usersSnap.docs) {
     const uid = userDoc.id;
@@ -289,7 +322,8 @@ async function sendWeeklyReportsToManagers(db, {smtp, now = new Date()} = {}) {
 
     const restaurantReports = [];
     for (const restaurantId of recipient.restaurantIds) {
-      restaurantReports.push(await buildRestaurantWeeklyReport(db, restaurantId, weekMonday, now));
+      const restaurantReport = await loadRestaurantReport(restaurantId);
+      if (restaurantReport) restaurantReports.push(restaurantReport);
     }
 
     const confirmed = await verifyRecipientNow(db, uid);
@@ -335,8 +369,5 @@ async function sendWeeklyReportsToManagers(db, {smtp, now = new Date()} = {}) {
 }
 
 module.exports = {
-  buildRestaurantWeeklyReport,
-  buildConsolidatedEmail,
   sendWeeklyReportsToManagers,
-  verifyRecipientNow,
 };

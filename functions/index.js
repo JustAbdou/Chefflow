@@ -312,10 +312,6 @@ async function resetOpeningChecklist(restaurantId) {
 }
 
 /**
- * Manual trigger function for testing (can be called via HTTP)
- * Remove this in production or add authentication
- */
-/**
  * Every Monday at 09:00 Europe/London, email each active manager
  * one consolidated report for the week that just ended. Recipients and
  * restaurant access are re-read immediately before each email is generated.
@@ -323,14 +319,16 @@ async function resetOpeningChecklist(restaurantId) {
 exports.weeklyManagerReports = onSchedule({
   schedule: '0 9 * * 1',
   timeZone: 'Europe/London',
+  timeoutSeconds: 540,
+  memory: '1GiB',
   secrets: [smtpHost, smtpUser, smtpPass],
 }, async () => {
   const summary = await sendWeeklyReportsToManagers(db, {
     smtp: {
-      host: smtpHost.value(),
+      host: String(smtpHost.value() || '').trim(),
       port: 587,
-      user: smtpUser.value(),
-      pass: smtpPass.value(),
+      user: String(smtpUser.value() || '').trim(),
+      pass: String(smtpPass.value() || '').trim(),
       from: 'Chefflow Reports <contact@chefflowapp.net>',
     },
   });
