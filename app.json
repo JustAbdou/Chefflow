@@ -15,6 +15,7 @@
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.marux.chefflow",
+      "version": "2.1.2",
       "buildNumber": "36",
       "infoPlist": {
         "NSCameraUsageDescription": "This app uses the camera to capture photos of recipes and invoices.",
