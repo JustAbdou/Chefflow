@@ -1,7 +1,7 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
 import { auth } from '../../firebase';
 import { onAuthStateChanged } from 'firebase/auth';
-import { doc, getDoc, enableNetwork } from 'firebase/firestore';
+import { doc, getDoc, enableNetwork, collection, getDocs } from 'firebase/firestore';
 import { db } from '../../firebase';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { normalizeRestaurantName, RESTAURANT_NAMES, getRestaurantDisplayName } from '../utils/restaurantUtils';
@@ -27,7 +27,10 @@ export const RestaurantProvider = ({ children }) => {
   const [availableRestaurants, setAvailableRestaurants] = useState([]); // [{ id, name }]
   const [restaurantMetadata, setRestaurantMetadata] = useState({}); // { restaurantId: { name: string } }
   const [user, setUser] = useState(null);
+  const [userProfile, setUserProfile] = useState(null);
+  const [memberships, setMemberships] = useState([]);
   const [loading, setLoading] = useState(true);
+  const authRequestId = useRef(0);
 
   // Helper to fetch restaurant metadata (name)
   const fetchRestaurantMetadata = async (restaurantIds) => {
@@ -55,20 +58,33 @@ export const RestaurantProvider = ({ children }) => {
   // Initialize restaurant context on login
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
+      const requestId = ++authRequestId.current;
       setUser(currentUser);
-      console.log('Current user information:', currentUser);
+      console.log('Current user information:', currentUser ? currentUser.uid : null);
       if (currentUser) {
+        setLoading(true);
+        setAllowedRestaurantIds([]);
+        setAvailableRestaurants([]);
+        setActiveRestaurantId(null);
+        setUserProfile(null);
+        setMemberships([]);
         let selectedRestaurantId = null;
+        let loaded = false;
+        for (let attempt = 0; attempt < 2 && !loaded; attempt += 1) {
         try {
           // Ensure Firestore network is enabled
           await enableNetwork(db);
+          if (requestId !== authRequestId.current) return;
 
           // Step 1: Fetch the user's default restaurantId from Firestore
           const userDocRef = doc(db, 'users', currentUser.uid);
           const userDoc = await getDoc(userDocRef);
+          if (requestId !== authRequestId.current) return;
 
           if (!userDoc.exists()) {
             console.warn('No user document found.');
+            setUserProfile(null);
+            setMemberships([]);
             setActiveRestaurantId(null);
             setAllowedRestaurantIds([]);
             setLoading(false);
@@ -76,6 +92,18 @@ export const RestaurantProvider = ({ children }) => {
           }
 
           const userData = userDoc.data();
+          setUserProfile(userData);
+          try {
+            const membershipSnap = await getDocs(collection(db, 'users', currentUser.uid, 'memberships'));
+            setMemberships(membershipSnap.docs.map((membershipDoc) => ({
+              id: membershipDoc.id,
+              restaurantId: membershipDoc.id,
+              ...membershipDoc.data(),
+            })));
+          } catch (membershipError) {
+            console.warn('Could not load restaurant memberships:', membershipError);
+            setMemberships([]);
+          }
           const primaryId = userData.restaurantId;
           setPrimaryRestaurantId(primaryId);
           console.log('Fetched primary restaurantId:', primaryId);
@@ -109,6 +137,7 @@ export const RestaurantProvider = ({ children }) => {
 
           // Step 4: Fetch restaurant metadata for UI and build availableRestaurants
           const metadata = await fetchRestaurantMetadata(uniqueIds);
+          if (requestId !== authRequestId.current) return;
           setRestaurantMetadata(metadata);
           
           // Build availableRestaurants array: [{ id, name }]
@@ -143,6 +172,7 @@ export const RestaurantProvider = ({ children }) => {
           // Step 6: Verify restaurant exists and set active
           const restaurantDocRef = doc(db, 'restaurants', selectedRestaurantId);
           const restaurantDoc = await getDoc(restaurantDocRef);
+          if (requestId !== authRequestId.current) return;
 
           if (restaurantDoc.exists()) {
             setActiveRestaurantId(selectedRestaurantId);
@@ -163,7 +193,15 @@ export const RestaurantProvider = ({ children }) => {
             console.error('Restaurant ID does not exist.');
             setActiveRestaurantId(null);
           }
+          loaded = true;
         } catch (error) {
+          if (requestId !== authRequestId.current) return;
+          const retryable = String(error && error.message ? error.message : '').includes('Target ID already exists');
+          if (retryable && attempt === 0) {
+            console.warn('Retrying restaurant load after Firestore connection conflict');
+            await new Promise((resolve) => setTimeout(resolve, 600));
+            continue;
+          }
           console.error('Error verifying restaurant ID:', error);
           let fallbackId = selectedRestaurantId;
           if (!fallbackId) {
@@ -181,6 +219,8 @@ export const RestaurantProvider = ({ children }) => {
           } else {
             setActiveRestaurantId(null);
           }
+          loaded = true;
+        }
         }
       } else {
         setActiveRestaurantId(null);
@@ -188,8 +228,12 @@ export const RestaurantProvider = ({ children }) => {
         setAllowedRestaurantIds([]);
         setAvailableRestaurants([]);
         setRestaurantMetadata({});
+        setUserProfile(null);
+        setMemberships([]);
       }
-      setLoading(false);
+      if (requestId === authRequestId.current) {
+        setLoading(false);
+      }
     });
 
     return unsubscribe;
@@ -242,6 +286,8 @@ export const RestaurantProvider = ({ children }) => {
     restaurantId, // Alias for activeRestaurantId
     restaurantDisplayName: restaurantId ? getRestaurantDisplayName(restaurantId) : null,
     user,
+    userProfile,
+    memberships,
     loading,
     setRestaurantId: switchRestaurant, // Alias for switchRestaurant for backwards compatibility
     

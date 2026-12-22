@@ -1,0 +1,283 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function userPath() {
+      return /databases/$(database)/documents/users/$(request.auth.uid);
+    }
+
+    function userExists() {
+      return signedIn() && exists(userPath());
+    }
+
+    function userData() {
+      return get(userPath()).data;
+    }
+
+    function normalizedRole(role) {
+      return role is string ? role.lower() : '';
+    }
+
+    function fieldRole(data, field) {
+      return field in data ? normalizedRole(data[field]) : '';
+    }
+
+    function isSuperAdmin() {
+      return userExists() && (
+        fieldRole(userData(), 'platformRole') == 'super_admin' ||
+        fieldRole(userData(), 'role') == 'super_admin'
+      );
+    }
+
+    function assignedRestaurantIds() {
+      return userExists()
+        && 'restaurantIds' in userData()
+        && userData().restaurantIds is list
+        ? userData().restaurantIds
+        : [];
+    }
+
+    function hasRestaurantAssignment(restaurantId) {
+      return userExists() && (
+        (('restaurantId' in userData()) && userData().restaurantId == restaurantId) ||
+        restaurantId in assignedRestaurantIds()
+      );
+    }
+
+    function membershipPath(restaurantId) {
+      return /databases/$(database)/documents/users/$(request.auth.uid)/memberships/$(restaurantId);
+    }
+
+    function hasActiveMembership(restaurantId) {
+      return signedIn()
+        && exists(membershipPath(restaurantId))
+        && get(membershipPath(restaurantId)).data.status == 'active';
+    }
+
+    function canAccessRestaurant(restaurantId) {
+      return signedIn() && (
+        isSuperAdmin()
+        || hasActiveMembership(restaurantId)
+        || hasRestaurantAssignment(restaurantId)
+      );
+    }
+
+    function isManagerOf(restaurantId) {
+      return signedIn() && (
+        isSuperAdmin()
+        || (
+          hasActiveMembership(restaurantId)
+          && normalizedRole(get(membershipPath(restaurantId)).data.role) in ['manager', 'admin']
+        )
+        || (
+          !hasActiveMembership(restaurantId)
+          && hasRestaurantAssignment(restaurantId)
+          && fieldRole(userData(), 'role') in ['manager', 'admin']
+        )
+      );
+    }
+
+    function isSelf(uid) {
+      return signedIn() && request.auth.uid == uid;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function normalizedEmail(email) {
+      return email is string ? email.lower() : '';
+    }
+
+    function emailDocPath(email) {
+      return /databases/$(database)/documents/userEmails/$(normalizedEmail(email));
+    }
+
+    function emailClaimedBy(uid, email) {
+      return normalizedEmail(email) != ''
+        && existsAfter(emailDocPath(email))
+        && getAfter(emailDocPath(email)).data.uid == uid;
+    }
+
+    function staffRoleAllowed(data) {
+      return fieldRole(data, 'role') in ['employee', 'manager', 'admin'];
+    }
+
+    function platformRoleUnchanged() {
+      return (!('platformRole' in incoming()) && !('platformRole' in existing()))
+        || incoming().platformRole == existing().platformRole;
+    }
+
+    function notGrantingSuperAdmin() {
+      return fieldRole(incoming(), 'platformRole') != 'super_admin'
+        && fieldRole(incoming(), 'role') != 'super_admin';
+    }
+
+    function selfCreateAllowed() {
+      return incoming().keys().hasAll(['email', 'fullName'])
+        && notGrantingSuperAdmin()
+        && fieldRole(incoming(), 'role') in ['', 'employee']
+        && (!('restaurantId' in incoming()) || incoming().restaurantId == null)
+        && (!('restaurantIds' in incoming()) || incoming().restaurantIds.size() == 0);
+    }
+
+    function assignmentUnchanged() {
+      return (!('restaurantId' in incoming()) && !('restaurantId' in existing())
+          || incoming().restaurantId == existing().restaurantId)
+        && (!('restaurantIds' in incoming()) && !('restaurantIds' in existing())
+          || incoming().restaurantIds == existing().restaurantIds)
+        && (!('role' in incoming())
+          || fieldRole(incoming(), 'role') == fieldRole(existing(), 'role'));
+    }
+
+    function selfUpdateAllowed() {
+      return platformRoleUnchanged()
+        && notGrantingSuperAdmin()
+        && assignmentUnchanged();
+    }
+
+    function managerCreatesStaffUser(uid) {
+      return incoming().keys().hasAll(['email', 'fullName', 'role', 'restaurantId'])
+        && incoming().restaurantId is string
+        && isManagerOf(incoming().restaurantId)
+        && staffRoleAllowed(incoming())
+        && notGrantingSuperAdmin()
+        && emailClaimedBy(uid, incoming().email);
+    }
+
+    function managerDeletesStaffUser() {
+      return resource.data.restaurantId is string
+        && isManagerOf(resource.data.restaurantId);
+    }
+
+    function restaurantUserEmailUnchanged() {
+      return normalizedEmail(incoming().email) == normalizedEmail(existing().email);
+    }
+
+    function restaurantUserCreateAllowed(restaurantId) {
+      return isManagerOf(restaurantId)
+        && incoming().keys().hasAll(['email', 'fullName', 'role', 'authUid'])
+        && incoming().restaurantId == restaurantId
+        && staffRoleAllowed(incoming())
+        && notGrantingSuperAdmin()
+        && emailClaimedBy(incoming().authUid, incoming().email);
+    }
+
+    function restaurantUserUpdateAllowed(restaurantId) {
+      return isManagerOf(restaurantId)
+        && incoming().restaurantId == restaurantId
+        && staffRoleAllowed(incoming())
+        && notGrantingSuperAdmin()
+        && (
+          restaurantUserEmailUnchanged()
+          || emailClaimedBy(incoming().authUid, incoming().email)
+        );
+    }
+
+    match /userEmails/{email} {
+      allow get: if signedIn();
+      allow list: if false;
+      allow create: if signedIn()
+        && email == normalizedEmail(email)
+        && incoming().keys().hasAll(['uid', 'email'])
+        && incoming().email == email
+        && incoming().uid is string
+        && (
+          incoming().uid == request.auth.uid
+          || (
+            incoming().restaurantId is string
+            && isManagerOf(incoming().restaurantId)
+          )
+        );
+      allow update: if false;
+      allow delete: if isSuperAdmin()
+        || (
+          resource.data.restaurantId is string
+          && isManagerOf(resource.data.restaurantId)
+        )
+        || (signedIn() && resource.data.uid == request.auth.uid);
+    }
+
+    match /users/{uid} {
+      allow get: if isSelf(uid) || isSuperAdmin();
+      allow list: if isSuperAdmin();
+      allow create: if (isSelf(uid) && selfCreateAllowed())
+        || managerCreatesStaffUser(uid);
+      allow update: if isSelf(uid) && selfUpdateAllowed();
+      allow delete: if managerDeletesStaffUser();
+
+      match /memberships/{restaurantId} {
+        allow read: if isSelf(uid) || isSuperAdmin() || canAccessRestaurant(restaurantId);
+        allow write: if false;
+      }
+    }
+
+    match /restaurants/{restaurantId} {
+      allow get: if canAccessRestaurant(restaurantId);
+      allow list: if isSuperAdmin();
+      allow create, update, delete: if false;
+
+      match /users/{userDocId} {
+        allow read: if canAccessRestaurant(restaurantId);
+        allow create: if restaurantUserCreateAllowed(restaurantId);
+        allow update: if restaurantUserUpdateAllowed(restaurantId);
+        allow delete: if isManagerOf(restaurantId);
+      }
+
+      match /{document=**} {
+        allow read: if canAccessRestaurant(restaurantId);
+        allow write: if canAccessRestaurant(restaurantId)
+          && request.path[5] != 'users';
+      }
+    }
+
+    match /restaurantApplications/{applicationId} {
+      allow get: if isSuperAdmin()
+        || (signedIn() && resource.data.applicantUid == request.auth.uid);
+      allow list: if isSuperAdmin()
+        || (signedIn() && resource.data.applicantUid == request.auth.uid);
+      allow create, update, delete: if false;
+    }
+
+    match /invitations/{invitationId} {
+      allow read: if isSuperAdmin()
+        || (signedIn() && resource.data.email == request.auth.token.email);
+      allow write: if false;
+    }
+
+    match /auditLogs/{logId} {
+      allow read: if isSuperAdmin();
+      allow write: if false;
+    }
+
+    match /emailOutbox/{emailId} {
+      allow read, write: if false;
+    }
+
+    match /rateLimits/{limitId} {
+      allow read, write: if false;
+    }
+
+    match /platformConfig/{docId} {
+      allow read: if signedIn();
+      allow write: if false;
+    }
+
+    match /system_logs/{logId} {
+      allow read: if isSuperAdmin();
+      allow write: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

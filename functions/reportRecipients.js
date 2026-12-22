@@ -4,7 +4,7 @@
  * Restaurant access is users/{uid}.restaurantId plus restaurantIds, matching the app.
  */
 
-const MANAGER_PERMISSION_ROLES = new Set(['manager']);
+const MANAGER_PERMISSION_ROLES = new Set(['manager', 'admin']);
 
 function normalizeRole(role) {
   return String(role || '').trim().toLowerCase();
@@ -40,7 +40,17 @@ function isActiveAuthUser(authUser) {
  * Decide whether this account may receive a weekly report, using a fresh user
  * document and a fresh Auth record. Call immediately before generating a send.
  */
-function evaluateReportRecipient({userDocExists, userData, authUser}) {
+function managerRestaurantIdsFromMemberships(memberships) {
+  if (!Array.isArray(memberships) || memberships.length === 0) return null;
+  return [...new Set(
+    memberships
+      .filter((item) => item && item.status !== 'removed' && MANAGER_PERMISSION_ROLES.has(normalizeRole(item.role)))
+      .map((item) => item.restaurantId)
+      .filter(Boolean),
+  )];
+}
+
+function evaluateReportRecipient({userDocExists, userData, authUser, memberships}) {
   if (!userDocExists || !userData) {
     return {eligible: false, reason: 'missing-user-document'};
   }
@@ -50,12 +60,17 @@ function evaluateReportRecipient({userDocExists, userData, authUser}) {
   if (!isActiveAuthUser(authUser)) {
     return {eligible: false, reason: 'inactive-account'};
   }
-  if (!hasManagerPermissions(userData)) {
-    return {eligible: false, reason: 'no-manager-permissions'};
-  }
-  const restaurantIds = getUserRestaurantIds(userData);
+
+  const membershipRestaurantIds = managerRestaurantIdsFromMemberships(memberships);
+  const restaurantIds = membershipRestaurantIds || (
+    hasManagerPermissions(userData) ? getUserRestaurantIds(userData) : []
+  );
+
   if (restaurantIds.length === 0) {
-    return {eligible: false, reason: 'no-restaurant-assignment'};
+    return {
+      eligible: false,
+      reason: membershipRestaurantIds ? 'no-manager-membership' : 'no-manager-permissions',
+    };
   }
   const email = accountEmail(authUser, userData);
   if (!email || !email.includes('@')) {
@@ -78,4 +93,5 @@ module.exports = {
   accountEmail,
   isActiveAuthUser,
   evaluateReportRecipient,
+  managerRestaurantIdsFromMemberships,
 };

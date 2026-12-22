@@ -1,5 +1,5 @@
 import React from 'react';
-import { NavigationContainer } from '@react-navigation/native';
+import { CommonActions, NavigationContainer } from '@react-navigation/native';
 import { navigationRef } from './src/navigation/navigationRef';
 import { createStackNavigator } from '@react-navigation/stack';
 import { useFonts, Inter_400Regular, Inter_500Medium, Inter_600SemiBold, Inter_700Bold } from '@expo-google-fonts/inter';
@@ -9,6 +9,11 @@ import { onAuthStateChanged } from 'firebase/auth';
 import { auth } from './firebase';
 
 import LoginScreen from './src/screens/auth/LoginScreen';
+import SignUpScreen from './src/screens/auth/SignUpScreen';
+import AccountHomeScreen from './src/screens/onboarding/AccountHomeScreen';
+import ApplicationFormScreen from './src/screens/onboarding/ApplicationFormScreen';
+import StaffManagementScreen from './src/screens/onboarding/StaffManagementScreen';
+import { useRestaurant } from './src/contexts/RestaurantContext';
 import TabNavigator from './src/navigation/TabNavigator'; // <-- Make sure this exists and is default export
 import { Colors } from './src/constants';
 import { OrderListsScreen } from './src/screens/orders/OrderListsScreen';
@@ -142,14 +147,61 @@ export default function App() {
   return (
     <SafeAreaProvider>
       <RestaurantProvider>
-        <NavigationContainer ref={navigationRef}>
+        <NavigationContainer
+          ref={navigationRef}
+          key={isUserLoggedIn ? 'signed-in' : 'signed-out'}
+        >
+        <AppNavigator isUserLoggedIn={isUserLoggedIn} />
+        </NavigationContainer>
+      </RestaurantProvider>
+    </SafeAreaProvider>
+  );
+}
+
+function AppNavigator({ isUserLoggedIn }) {
+  const { loading, allowedRestaurantIds, user } = useRestaurant();
+  const hasRestaurantAccess = Array.isArray(allowedRestaurantIds) && allowedRestaurantIds.length > 0;
+  const waitingForAccount = Boolean(isUserLoggedIn && (loading || !user));
+
+  const initialRouteName = !isUserLoggedIn
+    ? 'Login'
+    : (hasRestaurantAccess ? 'Main' : 'AccountHome');
+  const previousRouteName = React.useRef(initialRouteName);
+
+  React.useEffect(() => {
+    if (waitingForAccount) return;
+    if (previousRouteName.current === initialRouteName) return;
+    previousRouteName.current = initialRouteName;
+    if (!navigationRef.isReady()) return;
+    navigationRef.dispatch(
+      CommonActions.reset({
+        index: 0,
+        routes: [{ name: initialRouteName }],
+      })
+    );
+  }, [waitingForAccount, initialRouteName]);
+
+  if (waitingForAccount) {
+    return (
+      <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: Colors.backgroundSecondary }}>
+        <ActivityIndicator size="large" color={Colors.primary} />
+      </View>
+    );
+  }
+
+  return (
         <Stack.Navigator
-          initialRouteName={isUserLoggedIn ? "Main" : "Login"}
+          key={initialRouteName}
+          initialRouteName={initialRouteName}
           screenOptions={{
             headerShown: false,
           }}
         >
           <Stack.Screen name="Login" component={LoginScreen} />
+          <Stack.Screen name="SignUp" component={SignUpScreen} />
+          <Stack.Screen name="AccountHome" component={AccountHomeScreen} />
+          <Stack.Screen name="ApplicationForm" component={ApplicationFormScreen} />
+          <Stack.Screen name="StaffManagement" component={StaffManagementScreen} />
           <Stack.Screen name="Main" component={TabNavigator} />
           <Stack.Screen name="OrderLists" component={OrderListsScreen} />
           <Stack.Screen name="PrepLists" component={PrepListsScreen} />
@@ -185,8 +237,5 @@ export default function App() {
           <Stack.Screen name="TemperatureRecords" component={TemperatureRecordsScreen} />
           <Stack.Screen name="TemperatureDownloads" component={TemperatureDownloadsScreen} />
         </Stack.Navigator>
-        </NavigationContainer>
-      </RestaurantProvider>
-    </SafeAreaProvider>
   );
 }

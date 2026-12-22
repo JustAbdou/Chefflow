@@ -1,9 +1,13 @@
 const {onSchedule} = require('firebase-functions/v2/scheduler');
-const {onRequest} = require('firebase-functions/v2/https');
+const {onRequest, onCall, HttpsError} = require('firebase-functions/v2/https');
 const {defineSecret} = require('firebase-functions/params');
 const {initializeApp} = require('firebase-admin/app');
 const {getFirestore, FieldValue} = require('firebase-admin/firestore');
 const {sendWeeklyReportsToManagers} = require('./weeklyReportService');
+const onboardingService = require('./onboardingService');
+const staffService = require('./staffService');
+const {processOutbox} = require('./emailOutbox');
+const legacyAdminResets = require('./legacyAdminResets');
 
 initializeApp();
 const db = getFirestore();
@@ -359,3 +363,61 @@ exports.manualReset = onRequest(async (req, res) => {
     res.status(500).send('Manual reset failed: ' + error.message);
   }
 });
+
+function smtpSecrets() {
+  return {
+    host: String(smtpHost.value() || '').trim(),
+    user: String(smtpUser.value() || '').trim(),
+    pass: String(smtpPass.value() || '').trim(),
+  };
+}
+
+function callable(handler, {withSmtp = false} = {}) {
+  return onCall({
+    secrets: withSmtp ? [smtpHost, smtpUser, smtpPass] : [],
+  }, async (request) => {
+    try {
+      return await handler(request, withSmtp ? smtpSecrets() : undefined);
+    } catch (error) {
+      const code = error.code && String(error.code).includes('/')
+        ? String(error.code).split('/').pop()
+        : (error.code || 'internal');
+      throw new HttpsError(code, error.message || 'Request failed.');
+    }
+  });
+}
+
+exports.ensureAccountProfile = callable((request) => onboardingService.ensureAccountProfile(request));
+exports.submitRestaurantApplication = callable(async (request, smtp) => {
+  const result = await onboardingService.submitRestaurantApplication(request);
+  await processOutbox(smtp);
+  return result;
+}, {withSmtp: true});
+exports.listMyApplications = callable((request) => onboardingService.listMyApplications(request));
+exports.getApplicationReview = callable((request) => onboardingService.getApplicationReview(request));
+exports.listApplicationsForAdmin = callable((request) => onboardingService.listApplicationsForAdmin(request));
+exports.decideRestaurantApplication = callable(
+  (request, smtp) => onboardingService.decideRestaurantApplication(request, smtp),
+  {withSmtp: true},
+);
+exports.completeOnboardingStep = callable((request) => onboardingService.completeOnboardingStep(request));
+exports.inviteStaff = callable((request, smtp) => staffService.inviteStaff(request, smtp), {withSmtp: true});
+exports.acceptInvitation = callable((request) => staffService.acceptInvitation(request));
+exports.listRestaurantStaff = callable((request) => staffService.listRestaurantStaff(request));
+exports.updateStaffMembership = callable((request) => staffService.updateStaffMembership(request));
+exports.removeStaffMembership = callable((request) => staffService.removeStaffMembership(request));
+
+exports.processEmailOutbox = onSchedule({
+  schedule: 'every 15 minutes',
+  timeZone: 'Europe/London',
+  secrets: [smtpHost, smtpUser, smtpPass],
+}, async () => {
+  const results = await processOutbox(smtpSecrets());
+  const sent = results.filter((item) => item.sent).length;
+  console.log(`Email outbox processed: ${sent}/${results.length} sent`);
+});
+
+exports.resetChecklistsDaily = legacyAdminResets.resetChecklistsDaily;
+exports.resetOpeningChecklistDaily = legacyAdminResets.resetOpeningChecklistDaily;
+exports.resetChecklistsManual = legacyAdminResets.resetChecklistsManual;
+exports.resetOpeningChecklistManual = legacyAdminResets.resetOpeningChecklistManual;

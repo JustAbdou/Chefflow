@@ -271,14 +271,19 @@ async function loadAuthUser(uid) {
 }
 
 async function verifyRecipientNow(db, uid) {
-  const [userSnap, authUser] = await Promise.all([
+  const [userSnap, authUser, membershipSnap] = await Promise.all([
     db.collection('users').doc(uid).get(),
     loadAuthUser(uid),
+    db.collection('users').doc(uid).collection('memberships').get(),
   ]);
   return evaluateReportRecipient({
     userDocExists: userSnap.exists,
     userData: userSnap.exists ? userSnap.data() : null,
     authUser,
+    memberships: membershipSnap.docs.map((docSnap) => ({
+      id: docSnap.id,
+      ...docSnap.data(),
+    })),
   });
 }
 

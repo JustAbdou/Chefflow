@@ -35,14 +35,11 @@ const LoginScreen = ({ navigation }) => {
     setLoading(true);
     setError(''); // Clear any previous errors
     try {
-      await signInWithEmailAndPassword(auth, email, password);
+      await signInWithEmailAndPassword(auth, email.trim(), password);
       setLoading(false);
-      navigation.reset({
-        index: 0,
-        routes: [{ name: 'Main', params: { screen: 'Dashboard' } }],
-      });
     } catch (error) {
       setLoading(false);
+      console.warn('Login failed:', error.code || error.message);
       // Show stylish error message instead of alert
       if (error.code === 'auth/user-not-found' || error.code === 'auth/wrong-password' || error.code === 'auth/invalid-credential') {
         setError('Invalid email or password. Please check your credentials and try again.');
@@ -50,6 +47,8 @@ const LoginScreen = ({ navigation }) => {
         setError('Too many failed attempts. Please try again later.');
       } else if (error.code === 'auth/user-disabled') {
         setError('This account has been disabled. Please contact support.');
+      } else if (error.code === 'auth/network-request-failed') {
+        setError('Network error. Please check your connection and try again.');
       } else {
         setError('Login failed. Please check your credentials and try again.');
       }
@@ -154,6 +153,9 @@ const LoginScreen = ({ navigation }) => {
             </View>
 
             {/* Footer */}
+            <TouchableOpacity style={styles.contactUs} onPress={() => navigation.navigate('SignUp')}>
+              <Text style={styles.contactText}>Create an account</Text>
+            </TouchableOpacity>
             <TouchableOpacity style={styles.contactUs} onPress={handleContactUs}>
               <Text style={styles.contactText}>Contact Us</Text>
             </TouchableOpacity>
@@ -225,8 +227,6 @@ const styles = StyleSheet.create({
   contactText: {
     fontSize: Typography.base,
     fontFamily: Typography.fontMedium,
-    position: "absolute",
-    bottom: Spacing.xs,
     color: Colors.primary,
   },
   errorContainer: {

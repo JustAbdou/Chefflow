@@ -11,3 +11,13 @@ export function navigateHome() {
     })
   );
 }
+
+export function resetToRoute(name) {
+  if (!navigationRef.isReady() || !name) return;
+  navigationRef.dispatch(
+    CommonActions.reset({
+      index: 0,
+      routes: [{ name }],
+    })
+  );
+}

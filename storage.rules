@@ -1,0 +1,46 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function userDoc() {
+      return firestore.get(/databases/(default)/documents/users/$(request.auth.uid));
+    }
+
+    function isSuperAdmin() {
+      return signedIn()
+        && userDoc() != null
+        && (
+          userDoc().data.platformRole == 'super_admin'
+          || userDoc().data.role == 'super_admin'
+        );
+    }
+
+    function assignedTo(restaurantId) {
+      return signedIn()
+        && userDoc() != null
+        && (
+          userDoc().data.restaurantId == restaurantId
+          || (
+            userDoc().data.restaurantIds is list
+            && restaurantId in userDoc().data.restaurantIds
+          )
+        );
+    }
+
+    function canAccessRestaurant(restaurantId) {
+      return isSuperAdmin() || assignedTo(restaurantId);
+    }
+
+    match /restaurants/{restaurantId}/{allPaths=**} {
+      allow read, write: if canAccessRestaurant(restaurantId);
+    }
+
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

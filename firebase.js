@@ -36,6 +36,7 @@ const firebaseConfig = {
 
 // Initialize Firebase app
 const app = initializeApp(firebaseConfig);
+export { app };
 
 // Initialize Firebase Authentication with AsyncStorage persistence
 export const auth = initializeAuth(app, {

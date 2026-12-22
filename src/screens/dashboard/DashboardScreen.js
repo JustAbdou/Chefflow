@@ -33,9 +33,10 @@ import {
 } from '../../utils/cleaningHelpers';
 import { reconcileCleaningPeriod } from '../../utils/cleaningSync';
 import RestaurantSwitcherModal from '../../components/RestaurantSwitcherModal';
+import { canAccessAdminPanel } from '../../utils/permissions';
 
 const DashboardScreen = ({ navigation }) => {
-  const { restaurantId, activeRestaurantId, availableRestaurants, switchRestaurant } = useRestaurant();
+  const { restaurantId, activeRestaurantId, availableRestaurants, switchRestaurant, userProfile, memberships } = useRestaurant();
   const [showRestaurantModal, setShowRestaurantModal] = useState(false);
   const [currentDate, setCurrentDate] = useState('');
   const [chefName, setChefName] = useState('Chef');
@@ -642,6 +643,7 @@ const DashboardScreen = ({ navigation }) => {
                 <Ionicons name="chevron-forward" size={20} color="#FFFFFF" />
               </TouchableOpacity>
             ))}
+            {canAccessAdminPanel(userProfile, memberships) ? (
             <TouchableOpacity
               style={styles.highlightedMenuItem}
               onPress={() => Linking.openURL('https://admin.chefflowapp.net/signin')}
@@ -657,6 +659,7 @@ const DashboardScreen = ({ navigation }) => {
               </View>
               <Ionicons name="chevron-forward" size={20} color="#FFFFFF" />
             </TouchableOpacity>
+            ) : null}
             {shiftManagement.map((item, index) => (
               <TouchableOpacity
                 key={`shift-${index}`}

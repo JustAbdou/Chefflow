@@ -92,7 +92,8 @@ export function normalizeRole(role) {
 }
 
 export function isManagerRole(role) {
-  return normalizeRole(role) === "manager";
+  const normalized = normalizeRole(role);
+  return normalized === "manager" || normalized === "admin";
 }
 
 export async function fetchCurrentUserCalibrationProfile() {

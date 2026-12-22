@@ -12,10 +12,12 @@ import { signOut } from "firebase/auth"
 import { auth } from "../../../firebase"
 import { useNavigation } from "@react-navigation/native"
 import { useRestaurant } from "../../contexts/RestaurantContext"
+import { resetToRoute } from "../../navigation/navigationRef"
 import { useState, useEffect } from "react"
 import { doc, getDoc } from "firebase/firestore"
 import { db } from "../../../firebase"
 import RestaurantSwitcherModal from "../../components/RestaurantSwitcherModal"
+import { isManagerForRestaurant, isSuperAdmin } from "../../utils/permissions"
 
 function ProfileScreen() {
   const navigation = useNavigation()
@@ -23,7 +25,9 @@ function ProfileScreen() {
     restaurantId, 
     activeRestaurantId, 
     availableRestaurants, 
-    switchRestaurant 
+    switchRestaurant,
+    userProfile: accountProfile,
+    memberships,
   } = useRestaurant()
   const [userProfile, setUserProfile] = useState({
     name: "Chef",
@@ -160,7 +164,7 @@ function ProfileScreen() {
           onPress: async () => {
             try {
               await signOut(auth)
-              navigation.replace('Login') // or your login screen name
+              resetToRoute("Login")
             } catch (error) {
               console.error("Sign out error:", error)
             }
@@ -234,7 +238,14 @@ function ProfileScreen() {
     ...(availableRestaurants.length > 1 ? [{
       title: "Switch Restaurant",
       onPress: handleSwitchRestaurant,
-      icon: "store",
+    }] : []),
+    {
+      title: "Add a Venue",
+      onPress: () => navigation.navigate("AccountHome"),
+    },
+    ...((isManagerForRestaurant(accountProfile, restaurantId, memberships) || isSuperAdmin(accountProfile)) ? [{
+      title: "Add Team Members",
+      onPress: () => navigation.navigate("StaffManagement"),
     }] : []),
     {
       title: "Privacy & Security",
