@@ -115,11 +115,13 @@ const TemperatureDownloadsScreen = ({ navigation }) => {
         orderBy("createdAt", "desc")
       );
       const coolingReheatingSnapshot = await getDocs(coolingReheatingQuery);
-      setCoolingReheatingLogs(coolingReheatingSnapshot.docs.map(doc => ({
-        ...doc.data(),
-        createdAt: doc.data().createdAt?.toDate?.() || null,
-        id: doc.id
-      })));
+      setCoolingReheatingLogs(coolingReheatingSnapshot.docs
+        .map(doc => ({
+          ...doc.data(),
+          createdAt: doc.data().createdAt?.toDate?.() || null,
+          id: doc.id
+        }))
+        .filter(log => log.deleted !== true));
 
       // Fetch cooling logs (new separate collection)
       const coolingQuery = query(
@@ -129,11 +131,13 @@ const TemperatureDownloadsScreen = ({ navigation }) => {
         orderBy("createdAt", "desc")
       );
       const coolingSnapshot = await getDocs(coolingQuery);
-      setCoolingLogs(coolingSnapshot.docs.map(doc => ({
-        ...doc.data(),
-        createdAt: doc.data().createdAt?.toDate?.() || null,
-        type: 'cooling'
-      })));
+      setCoolingLogs(coolingSnapshot.docs
+        .map(doc => ({
+          ...doc.data(),
+          createdAt: doc.data().createdAt?.toDate?.() || null,
+          type: 'cooling'
+        }))
+        .filter(log => log.deleted !== true));
 
       // Fetch sous vide logs
       const sousVideQuery = query(
@@ -567,22 +571,36 @@ const TemperatureDownloadsScreen = ({ navigation }) => {
         <table border="1" cellspacing="0" cellpadding="8" style="width: 100%; border-collapse: collapse;">
           <tr style="background-color: #f5f5f5;">
             <th>Thermometer ID</th>
-            <th>Temperature</th>
+            <th>Iced water</th>
+            <th>Boiling water</th>
+            <th>Result</th>
             <th>Corrective Action</th>
+            <th>Checked by</th>
             <th>Date</th>
           </tr>
-          ${thermometerCalibrationLogs && thermometerCalibrationLogs.length > 0 ? thermometerCalibrationLogs.map(log => `
+          ${thermometerCalibrationLogs && thermometerCalibrationLogs.length > 0 ? thermometerCalibrationLogs.map(log => {
+            const isLegacy = log.icedWaterTemp == null && log.boilingWaterTemp == null;
+            const iced = !isLegacy && log.icedWaterTemp !== undefined && log.icedWaterTemp !== null ? `${log.icedWaterTemp}°C` : '--';
+            const boiling = !isLegacy && log.boilingWaterTemp !== undefined && log.boilingWaterTemp !== null ? `${log.boilingWaterTemp}°C` : '--';
+            const result = isLegacy
+              ? (log.temperature !== undefined && log.temperature !== null ? `Legacy record (${log.temperature}°C)` : 'Legacy record')
+              : (log.passed === true || log.result === 'pass' ? 'Pass' : log.passed === false || log.result === 'fail' ? 'Fail' : '--');
+            const checkedBy = (log.createdBy && (log.createdBy.name || log.createdBy.email)) || '--';
+            const recordedAt = log.createdAt
+              ? `${log.createdAt.toLocaleDateString('en-GB', { day: '2-digit', month: '2-digit', year: 'numeric' })} ${log.createdAt.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`
+              : '--';
+            return `
             <tr>
               <td>${log.thermometerId || '--'}</td>
-              <td>${log.temperature !== undefined && log.temperature !== null ? `${log.temperature}°C` : '--'}</td>
+              <td>${iced}</td>
+              <td>${boiling}</td>
+              <td>${result}</td>
               <td>${log.correctiveAction || '--'}</td>
-              <td>${log.createdAt ? log.createdAt.toLocaleDateString('en-GB', { 
-                day: '2-digit', 
-                month: '2-digit', 
-                year: 'numeric' 
-              }) : '--'}</td>
+              <td>${checkedBy}</td>
+              <td>${recordedAt}</td>
             </tr>
-          `).join('') : '<tr><td colspan="4" style="text-align: center;">No records</td></tr>'}
+          `;
+          }).join('') : '<tr><td colspan="7" style="text-align: center;">No records</td></tr>'}
         </table>
       `;
 

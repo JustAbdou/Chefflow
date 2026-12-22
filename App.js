@@ -42,6 +42,8 @@ import HotHoldingScreen from './src/screens/temperature/HotHoldingScreen';
 import FoodSafetyMonitoringScreen from './src/screens/foodsafety/FoodSafetyMonitoringScreen';
 import ShellfishRecordingScreen from './src/screens/foodsafety/ShellfishRecordingScreen';
 import ThermometerCalibrationScreen from './src/screens/foodsafety/ThermometerCalibrationScreen';
+import ManageThermometersScreen from './src/screens/foodsafety/ManageThermometersScreen';
+import ThermometerCalibrationHistoryScreen from './src/screens/foodsafety/ThermometerCalibrationHistoryScreen';
 import MaintenanceIssuesScreen from './src/screens/maintenance/MaintenanceIssuesScreen';
 import HandoverScreen from './src/screens/handover/HandoverScreen';
 import HandoverCompletionScreen from './src/screens/handover/HandoverCompletionScreen';
@@ -174,6 +176,8 @@ export default function App() {
           <Stack.Screen name="FoodSafetyMonitoring" component={FoodSafetyMonitoringScreen} />
           <Stack.Screen name="ShellfishRecording" component={ShellfishRecordingScreen} />
           <Stack.Screen name="ThermometerCalibration" component={ThermometerCalibrationScreen} />
+          <Stack.Screen name="ManageThermometers" component={ManageThermometersScreen} />
+          <Stack.Screen name="ThermometerCalibrationHistory" component={ThermometerCalibrationHistoryScreen} />
           <Stack.Screen name="MaintenanceIssues" component={MaintenanceIssuesScreen} />
           <Stack.Screen name="Handover" component={HandoverScreen} />
           <Stack.Screen name="HandoverCompletion" component={HandoverCompletionScreen} />

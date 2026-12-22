@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useState } from "react";
 import {
   View,
   Text,
@@ -7,215 +7,320 @@ import {
   ScrollView,
   ActivityIndicator,
   RefreshControl,
-  TextInput,
-  Modal,
   Alert,
-  KeyboardAvoidingView,
-  Platform,
-  Dimensions,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
-import { getDocs, addDoc, Timestamp, query, orderBy, where } from "firebase/firestore";
+import { getDocs, addDoc, updateDoc, deleteDoc, Timestamp, query, orderBy, where } from "firebase/firestore";
 import DateTimePickerModal from "react-native-modal-datetime-picker";
+import { useFocusEffect } from "@react-navigation/native";
 import { useRestaurant } from "../../contexts/RestaurantContext";
-import { getRestaurantCollection } from "../../utils/firestoreHelpers";
+import { getRestaurantCollection, getRestaurantDoc } from "../../utils/firestoreHelpers";
 import { auth } from "../../../firebase";
-import Button from "../../components/ui/Button";
+import CalibrationCheckModal from "./CalibrationCheckModal";
 
 import { Colors } from "../../constants/Colors";
 import { Typography } from "../../constants/Typography";
 import { Spacing } from "../../constants/Spacing";
 import { getAndroidTitleMargin } from "../../utils/responsive";
 import useNavigationBar from "../../hooks/useNavigationBar";
-
-const SCREEN_HEIGHT = Dimensions.get('window').height;
+import {
+  FAILED_CALIBRATION_ADVICE,
+  calibrationCardStatusLabel,
+  evaluateCalibration,
+  fetchCurrentUserCalibrationProfile,
+  findThermometerForLog,
+  isLegacyCalibrationLog,
+  parseTemperature,
+  staffNameFromLog,
+  syncThermometerCalibrationStatus,
+  timestampForSelectedDate,
+} from "../../utils/thermometerCalibrationHelpers";
 
 export default function ThermometerCalibrationScreen({ navigation }) {
   const { restaurantId } = useRestaurant();
   const [logs, setLogs] = useState([]);
+  const [thermometers, setThermometers] = useState([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [showAddModal, setShowAddModal] = useState(false);
   const [selectedDate, setSelectedDate] = useState(new Date());
   const [showDatePicker, setShowDatePicker] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [profile, setProfile] = useState({ name: "", email: "", isManager: false });
 
-  // Form state
-  const [thermometerId, setThermometerId] = useState("");
-  const [temperature, setTemperature] = useState("");
+  const [editingLog, setEditingLog] = useState(null);
+  const [selectedThermometer, setSelectedThermometer] = useState(null);
+  const [icedWaterTemp, setIcedWaterTemp] = useState("");
+  const [boilingWaterTemp, setBoilingWaterTemp] = useState("");
   const [correctiveAction, setCorrectiveAction] = useState("");
-  
-  // Scrollbar state
-  const [scrollPosition, setScrollPosition] = useState(0);
-  const [scrollContentHeight, setScrollContentHeight] = useState(0);
-  const [scrollViewHeight, setScrollViewHeight] = useState(0);
 
-  // Hide Android navigation bar
   const navigationBar = useNavigationBar();
   navigationBar.useHidden();
 
-  // Fetch logs from thermometerCalibrationLogs collection with date filter
-  const fetchLogs = async () => {
+  const activeThermometers = thermometers.filter((item) => item.active !== false);
+  const formThermometers = (() => {
+    if (!editingLog || !selectedThermometer) return activeThermometers;
+    const alreadyListed = activeThermometers.some(
+      (item) =>
+        item.id === selectedThermometer.id ||
+        item.thermometerId === selectedThermometer.thermometerId
+    );
+    return alreadyListed ? activeThermometers : [selectedThermometer, ...activeThermometers];
+  })();
+  const evaluation = evaluateCalibration(icedWaterTemp, boilingWaterTemp);
+  const failedCheck = evaluation.ready && evaluation.passed === false;
+  const canSave =
+    !!selectedThermometer &&
+    evaluation.ready &&
+    (!failedCheck || correctiveAction.trim().length > 0) &&
+    !saving;
+
+  const fetchLogs = useCallback(async () => {
     if (!restaurantId) return;
 
-    try {
-      console.log('🔍 Fetching thermometer calibration logs for restaurant:', restaurantId);
+    const startOfDay = new Date(selectedDate);
+    startOfDay.setHours(0, 0, 0, 0);
+    const endOfDay = new Date(selectedDate);
+    endOfDay.setHours(23, 59, 59, 999);
 
-      // Create date range for the selected date (start and end of day)
-      const startOfDay = new Date(selectedDate);
-      startOfDay.setHours(0, 0, 0, 0);
-      const endOfDay = new Date(selectedDate);
-      endOfDay.setHours(23, 59, 59, 999);
-      
-      const startTimestamp = Timestamp.fromDate(startOfDay);
-      const endTimestamp = Timestamp.fromDate(endOfDay);
-
-      const calibrationCollection = getRestaurantCollection(restaurantId, 'thermometerCalibrationLogs');
-      const q = query(
-        calibrationCollection,
-        where("createdAt", ">=", startTimestamp),
-        where("createdAt", "<=", endTimestamp),
+    const logsSnapshot = await getDocs(
+      query(
+        getRestaurantCollection(restaurantId, "thermometerCalibrationLogs"),
+        where("createdAt", ">=", Timestamp.fromDate(startOfDay)),
+        where("createdAt", "<=", Timestamp.fromDate(endOfDay)),
         orderBy("createdAt", "desc")
-      );
-      const logsSnapshot = await getDocs(q);
+      )
+    );
 
-      let allLogs = [];
-      logsSnapshot.forEach(docSnap => {
-        const data = docSnap.data();
-        allLogs.push({
-          id: docSnap.id,
-          ...data,
-        });
-      });
+    const allLogs = logsSnapshot.docs.map((docSnap) => ({
+      id: docSnap.id,
+      ...docSnap.data(),
+    }));
+    setLogs(allLogs);
+  }, [restaurantId, selectedDate]);
 
-      // Sort by createdAt timestamp (newest first)
-      allLogs.sort((a, b) => {
-        const aTime = a.createdAt?.toDate?.() || new Date(0);
-        const bTime = b.createdAt?.toDate?.() || new Date(0);
-        return bTime - aTime;
-      });
+  const fetchThermometers = useCallback(async () => {
+    if (!restaurantId) return [];
+    const snap = await getDocs(
+      query(getRestaurantCollection(restaurantId, "thermometers"), orderBy("thermometerId"))
+    );
+    const nextThermometers = snap.docs.map((docSnap) => ({ id: docSnap.id, ...docSnap.data() }));
+    setThermometers(nextThermometers);
+    return nextThermometers;
+  }, [restaurantId]);
 
-      console.log('📋 Fetched thermometer calibration logs:', allLogs.length);
-      setLogs(allLogs);
+  const loadScreen = useCallback(async () => {
+    if (!restaurantId) {
+      setLoading(false);
+      setRefreshing(false);
+      return;
+    }
+    try {
+      const [userProfile] = await Promise.all([
+        fetchCurrentUserCalibrationProfile(),
+        fetchLogs(),
+        fetchThermometers(),
+      ]);
+      setProfile(userProfile);
     } catch (error) {
-      console.error('❌ Error fetching thermometer calibration logs:', error);
-      Alert.alert('Error', 'Failed to load calibration logs');
+      console.error("Error loading thermometer calibration:", error);
+      Alert.alert("Error", "Failed to load calibration logs");
     } finally {
       setLoading(false);
       setRefreshing(false);
     }
-  };
+  }, [restaurantId, fetchLogs, fetchThermometers]);
 
-  useEffect(() => {
-    fetchLogs();
-  }, [restaurantId, selectedDate]);
+  useFocusEffect(
+    useCallback(() => {
+      loadScreen();
+    }, [loadScreen])
+  );
 
   const onRefresh = () => {
     setRefreshing(true);
-    fetchLogs();
+    loadScreen();
+  };
+
+  const resetForm = () => {
+    setEditingLog(null);
+    setSelectedThermometer(null);
+    setIcedWaterTemp("");
+    setBoilingWaterTemp("");
+    setCorrectiveAction("");
+  };
+
+  const closeModal = () => {
+    setShowAddModal(false);
+    resetForm();
+  };
+
+  const openAddModal = () => {
+    resetForm();
+    setShowAddModal(true);
+  };
+
+  const thermometerForLog = (log) => {
+    const registered = findThermometerForLog(log, thermometers);
+    if (registered) return registered;
+    if (!log?.thermometerId) return null;
+    return {
+      id: log.thermometerDocId || null,
+      thermometerId: log.thermometerId,
+    };
+  };
+
+  const openEditModal = (log) => {
+    const legacy = isLegacyCalibrationLog(log);
+    setEditingLog(log);
+    setSelectedThermometer(thermometerForLog(log));
+    setIcedWaterTemp(legacy || log.icedWaterTemp == null ? "" : String(log.icedWaterTemp));
+    setBoilingWaterTemp(legacy || log.boilingWaterTemp == null ? "" : String(log.boilingWaterTemp));
+    setCorrectiveAction(log.correctiveAction || "");
+    setShowAddModal(true);
+  };
+
+  const refreshAfterChange = async (logsToSync = []) => {
+    const [, latestThermometers] = await Promise.all([fetchLogs(), fetchThermometers()]);
+    const registered = latestThermometers || [];
+    const uniqueThermometers = [];
+    logsToSync.forEach((log) => {
+      const thermometer = findThermometerForLog(log, registered);
+      if (thermometer?.id && !uniqueThermometers.some((item) => item.id === thermometer.id)) {
+        uniqueThermometers.push(thermometer);
+      }
+    });
+    await Promise.all(
+      uniqueThermometers.map((thermometer) =>
+        syncThermometerCalibrationStatus(restaurantId, thermometer)
+      )
+    );
+    await fetchThermometers();
   };
 
   const handleSaveLog = async () => {
-    if (!thermometerId.trim()) {
-      Alert.alert('Error', 'Please enter a thermometer ID');
+    if (!restaurantId || !selectedThermometer || saving) return;
+
+    const iced = parseTemperature(icedWaterTemp);
+    const boiling = parseTemperature(boilingWaterTemp);
+    if (iced === null) {
+      Alert.alert("Error", "Please enter a valid iced water temperature");
       return;
     }
-    if (!temperature.trim()) {
-      Alert.alert('Error', 'Please enter a temperature');
-      return;
-    }
-    
-    // Validate temperature is a valid number
-    const tempNumber = parseFloat(temperature);
-    if (isNaN(tempNumber)) {
-      Alert.alert('Error', 'Please enter a valid temperature number');
+    if (boiling === null) {
+      Alert.alert("Error", "Please enter a valid boiling water temperature");
       return;
     }
 
+    const result = evaluateCalibration(iced, boiling);
+    if (!result.passed && !correctiveAction.trim()) {
+      Alert.alert(
+        "Corrective action required",
+        `${FAILED_CALIBRATION_ADVICE} Record the corrective action before saving.`
+      );
+      return;
+    }
+
+    const payload = {
+      thermometerId: selectedThermometer.thermometerId,
+      thermometerDocId: selectedThermometer.id || null,
+      icedWaterTemp: iced,
+      boilingWaterTemp: boiling,
+      icedWaterPass: result.icedPass,
+      boilingWaterPass: result.boilingPass,
+      passed: result.passed,
+      result: result.passed ? "pass" : "fail",
+      correctiveAction: correctiveAction.trim() || null,
+    };
+
+    setSaving(true);
     try {
-      const calibrationCollection = getRestaurantCollection(restaurantId, 'thermometerCalibrationLogs');
-      
-      // Set time to start of selected date (same as query)
-      const dateForSave = new Date(selectedDate);
-      dateForSave.setHours(0, 0, 0, 0);
-      const timestampForSave = Timestamp.fromDate(dateForSave);
-      
-      const logData = {
-        thermometerId: thermometerId.trim(),
-        temperature: tempNumber,
-        correctiveAction: correctiveAction.trim() || null,
-        createdAt: timestampForSave,
-        createdBy: {
-          userId: auth.currentUser?.uid || null,
-          email: auth.currentUser?.email || null,
-        },
-      };
-      
-      console.log('💾 Saving thermometer calibration log:', {
-        thermometerId: logData.thermometerId,
-        temperature: logData.temperature,
-        createdAt: dateForSave.toISOString(),
-        selectedDate: selectedDate.toISOString()
-      });
-      
-      const docRef = await addDoc(calibrationCollection, logData);
-      console.log('✅ Thermometer calibration log saved successfully with ID:', docRef.id);
-      
-      // Reset form
-      setThermometerId("");
-      setTemperature("");
-      setCorrectiveAction("");
-      setShowAddModal(false);
-      
-      // Refresh logs
-      await fetchLogs();
+      if (editingLog?.id) {
+        await updateDoc(
+          getRestaurantDoc(restaurantId, "thermometerCalibrationLogs", editingLog.id),
+          payload
+        );
+        const previousLog = editingLog;
+        closeModal();
+        await refreshAfterChange([previousLog, payload]);
+      } else {
+        const recordedAt = timestampForSelectedDate(selectedDate);
+        await addDoc(getRestaurantCollection(restaurantId, "thermometerCalibrationLogs"), {
+          ...payload,
+          createdAt: Timestamp.fromDate(recordedAt),
+          createdBy: {
+            userId: auth.currentUser?.uid || null,
+            email: auth.currentUser?.email || profile.email || null,
+            name: profile.name || null,
+          },
+        });
+        closeModal();
+        await refreshAfterChange([payload]);
+      }
     } catch (error) {
-      console.error('❌ Error saving thermometer calibration log:', error);
-      Alert.alert('Error', `Failed to save calibration log: ${error.message}`);
+      console.error("Error saving thermometer calibration log:", error);
+      Alert.alert(
+        "Error",
+        editingLog?.id
+          ? `Failed to update calibration log: ${error.message}`
+          : `Failed to save calibration log: ${error.message}`
+      );
+    } finally {
+      setSaving(false);
     }
   };
 
-  const formatDate = (timestamp) => {
-    if (!timestamp) return '';
-    const date = timestamp.toDate?.() || new Date(timestamp);
-    return date.toLocaleDateString('en-US', {
-      weekday: 'long',
-      year: 'numeric',
-      month: 'long',
-      day: 'numeric'
-    });
+  const handleDeleteLog = (log) => {
+    if (!restaurantId || !log?.id) return;
+    Alert.alert(
+      "Delete calibration record",
+      `Delete the calibration check for ${log.thermometerId || "this thermometer"}? This cannot be undone.`,
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Delete",
+          style: "destructive",
+          onPress: async () => {
+            try {
+              await deleteDoc(getRestaurantDoc(restaurantId, "thermometerCalibrationLogs", log.id));
+              await refreshAfterChange([log]);
+            } catch (error) {
+              console.error("Error deleting thermometer calibration log:", error);
+              Alert.alert("Error", "Failed to delete calibration log");
+            }
+          },
+        },
+      ]
+    );
   };
 
-  const formatTime = (timestamp) => {
-    if (!timestamp) return '';
-    const date = timestamp.toDate?.() || new Date(timestamp);
-    return date.toLocaleTimeString('en-US', {
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: true
-    });
+  const compactReadings = (log, legacy) => {
+    if (legacy) {
+      return log.temperature != null ? `${log.temperature}°C` : "—";
+    }
+    return `Ice ${log.icedWaterTemp}°C · Boil ${log.boilingWaterTemp}°C`;
   };
 
-  const getSelectedDateLogs = () => {
-    const selected = new Date(selectedDate);
-    selected.setHours(0, 0, 0, 0);
-    
-    return logs.filter(log => {
-      if (!log.createdAt) return false;
-      const logDate = log.createdAt.toDate?.() || new Date(log.createdAt);
-      logDate.setHours(0, 0, 0, 0);
-      return logDate.getTime() === selected.getTime();
-    });
-  };
-
-  const selectedDateLogs = getSelectedDateLogs();
-
-  // Format the selected date
   const formatSelectedDate = (date) => {
     const dayName = date.toLocaleDateString(undefined, { weekday: "long" });
     const monthName = date.toLocaleDateString(undefined, { month: "long" });
     const dayNum = date.getDate();
     return `${dayName}, ${monthName} ${dayNum}`;
+  };
+
+  const openHistory = (log) => {
+    const registered = thermometers.find((item) => {
+      if (log.thermometerDocId && item.id === log.thermometerDocId) return true;
+      if (item.thermometerId && item.thermometerId === log.thermometerId) return true;
+      return Array.isArray(item.previousIds) && item.previousIds.includes(log.thermometerId);
+    });
+
+    navigation.navigate("ThermometerCalibrationHistory", {
+      thermometerDocId: log.thermometerDocId || registered?.id || null,
+      thermometerId: registered?.thermometerId || log.thermometerId,
+      previousIds: registered?.previousIds || [],
+    });
   };
 
   if (loading) {
@@ -231,18 +336,16 @@ export default function ThermometerCalibrationScreen({ navigation }) {
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      {/* Header */}
       <View style={styles.header}>
         <TouchableOpacity style={styles.backButton} onPress={() => navigation.goBack()}>
           <Text style={styles.backArrow}>‹</Text>
         </TouchableOpacity>
         <View style={styles.headerContent}>
           <Text style={styles.title}>Thermometer Calibration</Text>
-          <Text style={styles.subtitle}>Calibration Logs</Text>
+          <Text style={styles.subtitle}>Probe accuracy checks</Text>
         </View>
       </View>
 
-      {/* Date Selector */}
       <TouchableOpacity style={styles.dateSelector} onPress={() => setShowDatePicker(true)}>
         <View style={styles.dateLeft}>
           <Ionicons name="calendar-outline" size={24} color="#2563eb" />
@@ -254,169 +357,160 @@ export default function ThermometerCalibrationScreen({ navigation }) {
         <Ionicons name="chevron-forward" size={20} color="#6B7280" />
       </TouchableOpacity>
 
+      {profile.isManager ? (
+        <TouchableOpacity
+          style={styles.manageBtn}
+          onPress={() => navigation.navigate("ManageThermometers")}
+          activeOpacity={0.85}
+        >
+          <Ionicons name="settings-outline" size={22} color={Colors.primary} />
+          <Text style={styles.manageBtnText}>Manage Thermometers</Text>
+          <Ionicons name="chevron-forward" size={20} color={Colors.gray400} style={{ marginLeft: "auto" }} />
+        </TouchableOpacity>
+      ) : null}
+
       <ScrollView
         style={styles.scrollView}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
         showsVerticalScrollIndicator={false}
       >
-        {/* Add New Log Section */}
+        <View style={styles.instructionsCard}>
+          <Text style={styles.instructionsTitle}>How to check a probe</Text>
+          <Text style={styles.instructionsText}>
+            Check each probe regularly, for example once a month if the manufacturer does not say otherwise.
+            Clean and disinfect the probe before and after each check.
+          </Text>
+          <Text style={styles.instructionsText}>
+            Iced water: fill a clean container with ice and a little cold water, stir, insert the probe, and wait
+            until the reading is stable. It should read between −1°C and +1°C.
+          </Text>
+          <Text style={styles.instructionsText}>
+            Boiling water: use a pan of boiling water, not a kettle, and take care with steam. Insert the probe
+            and wait until the reading is stable. It should read between 99°C and 101°C.
+          </Text>
+        </View>
+
         <View style={styles.addLogSection}>
-          <TouchableOpacity style={styles.addLogCard} onPress={() => setShowAddModal(true)}>
+          <TouchableOpacity style={styles.addLogCard} onPress={openAddModal}>
             <Ionicons name="add-circle" size={24} color={Colors.primary} />
-            <Text style={styles.addLogText}>Add Log</Text>
+            <Text style={styles.addLogText}>Add Calibration Check</Text>
           </TouchableOpacity>
         </View>
 
-        {/* Logs List */}
         <View style={styles.logsSection}>
-          <Text style={styles.sectionTitle}>Logs for Selected Date ({selectedDateLogs.length})</Text>
-          
-          {selectedDateLogs.length === 0 ? (
+          <Text style={styles.sectionTitle}>Logs for Selected Date ({logs.length})</Text>
+
+          {logs.length === 0 ? (
             <View style={styles.emptyState}>
               <Ionicons name="thermometer-outline" size={48} color={Colors.textSecondary} />
               <Text style={styles.emptyText}>No calibration logs yet</Text>
               <Text style={styles.emptySubtext}>
-                Tap "Add Log" to record your first thermometer calibration
+                Tap "Add Calibration Check" to record iced water and boiling water readings
               </Text>
             </View>
           ) : (
-            selectedDateLogs.map((log) => (
-              <View key={log.id} style={styles.logCard}>
-                <View style={styles.logHeader}>
-                  <View style={styles.logInfo}>
-                    <Text style={styles.logThermometerId}>{log.thermometerId}</Text>
-                    <Text style={styles.logDateTime}>
-                      {formatDate(log.createdAt)} at {formatTime(log.createdAt)}
-                    </Text>
-                  </View>
-                </View>
-                <View style={styles.logDetails}>
-                  <View style={styles.detailRow}>
-                    <Text style={styles.detailLabel}>Temperature:</Text>
-                    <Text style={styles.detailValue}>{log.temperature}°C</Text>
-                  </View>
-                  {log.correctiveAction && (
-                    <View style={styles.detailRow}>
-                      <Text style={styles.detailLabel}>Corrective Action:</Text>
-                      <Text style={styles.detailValue}>{log.correctiveAction}</Text>
+            logs.map((log) => {
+              const legacy = isLegacyCalibrationLog(log);
+              const resultLabel = calibrationCardStatusLabel(log);
+              const passed = resultLabel === "Pass";
+              return (
+                <TouchableOpacity
+                  key={log.id}
+                  style={styles.logCard}
+                  onPress={() => openHistory(log)}
+                  activeOpacity={0.8}
+                >
+                  <View style={styles.logHeader}>
+                    <View style={styles.logInfo}>
+                      <Text style={styles.logThermometerId} numberOfLines={1}>
+                        {log.thermometerId}
+                      </Text>
+                      <Text style={styles.logMeta} numberOfLines={1}>
+                        {compactReadings(log, legacy)}
+                      </Text>
                     </View>
-                  )}
-                </View>
-              </View>
-            ))
+                    {resultLabel ? (
+                      <View
+                        style={[
+                          styles.resultBadge,
+                          legacy ? styles.legacyBadge : passed ? styles.passBadge : styles.failBadge,
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.resultBadgeText,
+                            legacy ? styles.legacyText : passed ? styles.passText : styles.failText,
+                          ]}
+                        >
+                          {resultLabel}
+                        </Text>
+                      </View>
+                    ) : null}
+                    <View style={styles.logActions}>
+                      <TouchableOpacity
+                        style={styles.iconButton}
+                        onPress={() => openEditModal(log)}
+                        activeOpacity={0.7}
+                        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                        accessibilityLabel="Edit calibration record"
+                      >
+                        <Ionicons name="pencil" size={18} color={Colors.primary} />
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={styles.iconButton}
+                        onPress={() => handleDeleteLog(log)}
+                        activeOpacity={0.7}
+                        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                        accessibilityLabel="Delete calibration record"
+                      >
+                        <Ionicons name="trash-outline" size={18} color="#dc2626" />
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                  {log.correctiveAction ? (
+                    <Text style={styles.correctiveText} numberOfLines={1}>
+                      {log.correctiveAction}
+                    </Text>
+                  ) : null}
+                </TouchableOpacity>
+              );
+            })
           )}
         </View>
       </ScrollView>
 
-      {/* Add Log Modal */}
-      <Modal
+      <CalibrationCheckModal
         visible={showAddModal}
-        transparent
-        animationType="slide"
-        presentationStyle={Platform.OS === "ios" ? "overFullScreen" : undefined}
-        onRequestClose={() => setShowAddModal(false)}
-      >
-        <SafeAreaView style={styles.modalSafeArea} edges={['bottom']}>
-          <KeyboardAvoidingView
-            behavior={Platform.OS === "ios" ? "padding" : "height"}
-            style={{ flex: 1 }}
-            keyboardVerticalOffset={Platform.OS === "ios" ? 0 : 0}
-          >
-            <View style={styles.overlay}>
-              <TouchableOpacity style={styles.backdrop} onPress={() => setShowAddModal(false)} activeOpacity={1} />
-              <View style={styles.modal}>
-                {/* Header */}
-                <View style={styles.modalHeader}>
-                  <View style={styles.titleContainer}>
-                    <Text style={styles.modalTitle}>Add Calibration Log</Text>
-                    <Text style={styles.date}>{formatSelectedDate(selectedDate)}</Text>
-                  </View>
-                  <TouchableOpacity style={styles.closeButton} onPress={() => setShowAddModal(false)} activeOpacity={0.7}>
-                    <Text style={styles.closeText}>×</Text>
-                  </TouchableOpacity>
-                </View>
+        editing={!!editingLog}
+        dateLabel={
+          editingLog?.createdAt
+            ? formatSelectedDate(editingLog.createdAt.toDate?.() || new Date(editingLog.createdAt))
+            : formatSelectedDate(selectedDate)
+        }
+        thermometers={formThermometers}
+        selectedThermometer={selectedThermometer}
+        onSelectThermometer={setSelectedThermometer}
+        icedWaterTemp={icedWaterTemp}
+        onChangeIcedWaterTemp={setIcedWaterTemp}
+        boilingWaterTemp={boilingWaterTemp}
+        onChangeBoilingWaterTemp={setBoilingWaterTemp}
+        correctiveAction={correctiveAction}
+        onChangeCorrectiveAction={setCorrectiveAction}
+        staffName={
+          editingLog
+            ? staffNameFromLog(editingLog) || profile.name || profile.email
+            : profile.name || profile.email
+        }
+        legacyTemperature={
+          editingLog && isLegacyCalibrationLog(editingLog) ? editingLog.temperature : null
+        }
+        isManager={profile.isManager}
+        saving={saving}
+        canSave={canSave}
+        onSave={handleSaveLog}
+        onClose={closeModal}
+      />
 
-                {/* Form - Scrollable */}
-                <View style={styles.scrollContainer}>
-                  <ScrollView
-                    style={styles.modalScrollView}
-                    keyboardShouldPersistTaps="handled"
-                    contentContainerStyle={styles.modalScrollContent}
-                    showsVerticalScrollIndicator={false}
-                    onScroll={(event) => {
-                      const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
-                      setScrollPosition(contentOffset.y);
-                      setScrollContentHeight(contentSize.height);
-                      setScrollViewHeight(layoutMeasurement.height);
-                    }}
-                    scrollEventThrottle={16}
-                  >
-                    <Text style={styles.label}>Thermometer ID *</Text>
-                    <TextInput
-                      style={styles.input}
-                      value={thermometerId}
-                      onChangeText={setThermometerId}
-                      placeholder="Enter thermometer ID"
-                      placeholderTextColor={Colors.gray200}
-                      autoFocus
-                    />
-                    
-                    <Text style={[styles.label, { marginTop: Spacing.lg }]}>Temperature (°C) *</Text>
-                    <TextInput
-                      style={styles.input}
-                      value={temperature}
-                      onChangeText={setTemperature}
-                      placeholder="Enter temperature"
-                      placeholderTextColor={Colors.gray200}
-                      keyboardType="decimal-pad"
-                    />
-                    
-                    <Text style={[styles.label, { marginTop: Spacing.lg }]}>Corrective Action</Text>
-                    <TextInput
-                      style={[styles.input, styles.multilineInput]}
-                      value={correctiveAction}
-                      onChangeText={setCorrectiveAction}
-                      placeholder="Enter corrective action (optional)"
-                      placeholderTextColor={Colors.gray200}
-                      multiline
-                      numberOfLines={4}
-                      textAlignVertical="top"
-                    />
-                  </ScrollView>
-                  {/* Custom Scrollbar */}
-                  {scrollContentHeight > scrollViewHeight && (
-                    <View style={styles.scrollbarTrack} pointerEvents="none">
-                      <View 
-                        style={[
-                          styles.scrollbarThumb,
-                          {
-                            height: Math.max(30, (scrollViewHeight / scrollContentHeight) * scrollViewHeight),
-                            top: (scrollPosition / (scrollContentHeight - scrollViewHeight)) * (scrollViewHeight - Math.max(30, (scrollViewHeight / scrollContentHeight) * scrollViewHeight)) || 0,
-                          }
-                        ]} 
-                      />
-                    </View>
-                  )}
-                </View>
-
-                {/* Footer - Save Button */}
-                <View style={styles.modalFooter}>
-                  <Button 
-                    onPress={handleSaveLog} 
-                    disabled={!thermometerId.trim() || !temperature.trim()} 
-                    fullWidth 
-                    size="lg"
-                  >
-                    Save Log
-                  </Button>
-                </View>
-              </View>
-            </View>
-          </KeyboardAvoidingView>
-        </SafeAreaView>
-      </Modal>
-
-      {/* Date Picker Modal */}
       <DateTimePickerModal
         isVisible={showDatePicker}
         mode="date"
@@ -508,8 +602,44 @@ const styles = StyleSheet.create({
     fontFamily: Typography.fontSemiBold,
     color: Colors.textPrimary,
   },
+  manageBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    marginHorizontal: Spacing.lg,
+    paddingVertical: 14,
+    paddingHorizontal: Spacing.md,
+    backgroundColor: "#f8fafc",
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: "#e2e8f0",
+    marginBottom: Spacing.md,
+    gap: 10,
+  },
+  manageBtnText: { fontFamily: Typography.fontBold, fontSize: 16, color: Colors.textPrimary },
   scrollView: {
     flex: 1,
+  },
+  instructionsCard: {
+    marginHorizontal: Spacing.lg,
+    marginBottom: Spacing.lg,
+    padding: Spacing.md,
+    backgroundColor: "#f8fafc",
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: "#e2e8f0",
+  },
+  instructionsTitle: {
+    fontSize: 16,
+    fontFamily: Typography.fontSemiBold,
+    color: Colors.textPrimary,
+    marginBottom: Spacing.sm,
+  },
+  instructionsText: {
+    fontSize: 13,
+    fontFamily: Typography.fontRegular,
+    color: Colors.textSecondary,
+    lineHeight: 18,
+    marginBottom: Spacing.sm,
   },
   addLogSection: {
     paddingHorizontal: Spacing.lg,
@@ -546,51 +676,60 @@ const styles = StyleSheet.create({
   logCard: {
     backgroundColor: "#fff",
     borderRadius: 12,
-    marginBottom: Spacing.md,
+    marginBottom: Spacing.sm,
     borderWidth: 1,
     borderColor: "#e2e8f0",
-    padding: Spacing.md,
+    paddingVertical: 12,
+    paddingHorizontal: Spacing.md,
   },
   logHeader: {
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "space-between",
-    marginBottom: Spacing.sm,
+  },
+  logActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    marginLeft: Spacing.sm,
+    gap: 6,
+  },
+  iconButton: {
+    padding: 6,
+    backgroundColor: "#F4F7FF",
+    borderRadius: 10,
   },
   logInfo: {
     flex: 1,
+    paddingRight: Spacing.sm,
+    minWidth: 0,
   },
   logThermometerId: {
     fontSize: 16,
     fontFamily: Typography.fontSemiBold,
     color: Colors.textPrimary,
-    marginBottom: 2,
   },
-  logDateTime: {
-    fontSize: 14,
+  logMeta: {
+    marginTop: 2,
+    fontSize: 13,
     fontFamily: Typography.fontRegular,
     color: Colors.textSecondary,
   },
-  logDetails: {
-    marginTop: Spacing.xs,
+  resultBadge: {
+    borderRadius: 12,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
   },
-  detailRow: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    marginTop: Spacing.xs,
-  },
-  detailLabel: {
-    fontSize: 14,
+  passBadge: { backgroundColor: "#f0fdf4" },
+  failBadge: { backgroundColor: "#fef2f2" },
+  legacyBadge: { backgroundColor: "#f8fafc" },
+  resultBadgeText: { fontFamily: Typography.fontMedium, fontSize: 12 },
+  passText: { color: "#15803d" },
+  failText: { color: "#b91c1c" },
+  legacyText: { color: Colors.textSecondary },
+  correctiveText: {
+    marginTop: 6,
+    fontSize: 12,
     fontFamily: Typography.fontRegular,
     color: Colors.textSecondary,
-    flex: 1,
-  },
-  detailValue: {
-    fontSize: 14,
-    fontFamily: Typography.fontSemiBold,
-    color: Colors.textPrimary,
-    flex: 1,
-    textAlign: "right",
   },
   emptyState: {
     alignItems: "center",
@@ -631,7 +770,7 @@ const styles = StyleSheet.create({
     borderTopLeftRadius: 24,
     borderTopRightRadius: 24,
     width: "100%",
-    maxHeight: SCREEN_HEIGHT * 0.85,
+    maxHeight: "85%",
     minHeight: 400,
     paddingHorizontal: Spacing.lg,
     paddingTop: Spacing.lg,
@@ -698,6 +837,70 @@ const styles = StyleSheet.create({
     fontSize: Typography.base,
     color: Colors.textSecondary,
     marginBottom: Spacing.sm,
+  },
+  helperText: {
+    fontSize: 13,
+    fontFamily: Typography.fontRegular,
+    color: Colors.textSecondary,
+    marginBottom: Spacing.sm,
+    lineHeight: 18,
+  },
+  chipWrap: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 8,
+  },
+  chip: {
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    borderRadius: 12,
+    backgroundColor: "#f1f5f9",
+    borderWidth: 1,
+    borderColor: "#e2e8f0",
+  },
+  chipOn: {
+    backgroundColor: Colors.primary,
+    borderColor: Colors.primary,
+  },
+  chipText: {
+    fontFamily: Typography.fontMedium,
+    color: Colors.textSecondary,
+    fontSize: 15,
+  },
+  chipTextOn: {
+    color: "#fff",
+  },
+  overallResult: {
+    marginTop: Spacing.lg,
+    padding: Spacing.md,
+    borderRadius: 12,
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+  },
+  overallPass: { backgroundColor: "#f0fdf4" },
+  overallFail: { backgroundColor: "#fef2f2" },
+  overallResultLabel: {
+    fontFamily: Typography.fontMedium,
+    fontSize: 14,
+    color: Colors.textPrimary,
+  },
+  overallResultValue: {
+    fontFamily: Typography.fontBold,
+    fontSize: 16,
+  },
+  failAdvice: {
+    marginTop: Spacing.md,
+    fontFamily: Typography.fontRegular,
+    fontSize: 13,
+    color: "#b91c1c",
+    lineHeight: 18,
+  },
+  staffValue: {
+    fontSize: Typography.lg,
+    fontFamily: Typography.fontSemiBold,
+    color: Colors.textPrimary,
+    paddingVertical: Spacing.sm,
   },
   input: {
     fontSize: Typography.lg,

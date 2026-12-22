@@ -19,6 +19,7 @@ import { Ionicons, Feather } from "@expo/vector-icons";
 import { getDocs, addDoc, updateDoc, query, where, Timestamp, orderBy } from "firebase/firestore";
 import { useRestaurant } from "../../contexts/RestaurantContext";
 import { getRestaurantCollection, getRestaurantDoc } from "../../utils/firestoreHelpers";
+import { isActiveTemperatureLog, softDeleteTemperatureLog } from "../../utils/temperatureLogHelpers";
 import DateTimePickerModal from "react-native-modal-datetime-picker";
 import Button from "../../components/ui/Button";
 
@@ -83,10 +84,13 @@ export default function CoolingAndReheatingScreen({ navigation }) {
       let allLogs = [];
       logsSnapshot.forEach(docSnap => {
         const data = docSnap.data();
-        allLogs.push({
+        const log = {
           id: docSnap.id,
           ...data,
-        });
+        };
+        if (isActiveTemperatureLog(log)) {
+          allLogs.push(log);
+        }
       });
 
       // Sort by createdAt timestamp (newest first)
@@ -139,6 +143,31 @@ export default function CoolingAndReheatingScreen({ navigation }) {
     setTemperature(log.temperature != null ? String(log.temperature) : "");
     setSelectedType(log.type === "reheating" ? "reheating" : "cooking");
     setShowAddModal(true);
+  };
+
+  const handleDeleteLog = (log) => {
+    if (!restaurantId || !log?.id) return;
+    Alert.alert(
+      "Delete temperature log",
+      `Delete the ${log.type === "reheating" ? "reheating" : "cooking"} log for ${log.item || "this item"}? It will be removed from active records.`,
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Delete",
+          style: "destructive",
+          onPress: async () => {
+            try {
+              await softDeleteTemperatureLog(restaurantId, "coolingreheating", log.id);
+              setLogs((current) => current.filter((item) => item.id !== log.id));
+              if (editingLog?.id === log.id) closeModal();
+            } catch (error) {
+              console.error("Error deleting cooking & reheating log:", error);
+              Alert.alert("Error", "Failed to delete temperature log");
+            }
+          },
+        },
+      ]
+    );
   };
 
   const handleSaveLog = async () => {
@@ -200,16 +229,6 @@ export default function CoolingAndReheatingScreen({ navigation }) {
       year: 'numeric',
       month: 'long',
       day: 'numeric'
-    });
-  };
-
-  const formatTime = (timestamp) => {
-    if (!timestamp) return '';
-    const date = timestamp.toDate?.() || new Date(timestamp);
-    return date.toLocaleTimeString('en-US', {
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: true
     });
   };
 
@@ -305,30 +324,33 @@ export default function CoolingAndReheatingScreen({ navigation }) {
                 <View style={styles.logHeader}>
                   <View style={styles.logInfo}>
                     <Text style={styles.logItemName}>{log.item}</Text>
-                    <Text style={styles.logTime}>{formatTime(log.createdAt)}</Text>
+                    <Text style={[styles.logStatus, log.type === "cooking" ? styles.cookingText : styles.reheatingText]}>
+                      {log.type === "cooking" ? "Cooking" : "Reheating"}
+                    </Text>
                   </View>
                   <View style={styles.logRight}>
-                    <View style={[styles.typeBadge, log.type === 'cooking' ? styles.cookingBadge : styles.reheatingBadge]}>
-                      <Ionicons 
-                        name={log.type === 'cooking' ? 'restaurant' : 'flame'} 
-                        size={12} 
-                        color={log.type === 'cooking' ? '#22c55e' : '#f97316'} 
-                      />
-                      <Text style={[styles.typeText, log.type === 'cooking' ? styles.cookingText : styles.reheatingText]}>
-                        {log.type === 'cooking' ? 'Cooking' : 'Reheating'}
-                      </Text>
-                    </View>
                     <Text style={styles.temperatureValue}>{log.temperature}°C</Text>
                   </View>
-                  <TouchableOpacity
-                    style={styles.editButton}
-                    onPress={() => openEditModal(log)}
-                    activeOpacity={0.7}
-                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                    accessibilityLabel="Edit log"
-                  >
-                    <Ionicons name="pencil" size={18} color={Colors.primary} />
-                  </TouchableOpacity>
+                  <View style={styles.logActions}>
+                    <TouchableOpacity
+                      style={styles.editButton}
+                      onPress={() => openEditModal(log)}
+                      activeOpacity={0.7}
+                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                      accessibilityLabel="Edit log"
+                    >
+                      <Ionicons name="pencil" size={18} color={Colors.primary} />
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={styles.editButton}
+                      onPress={() => handleDeleteLog(log)}
+                      activeOpacity={0.7}
+                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                      accessibilityLabel="Delete log"
+                    >
+                      <Ionicons name="trash-outline" size={18} color="#dc2626" />
+                    </TouchableOpacity>
+                  </View>
                 </View>
               </View>
             ))
@@ -616,38 +638,23 @@ const styles = StyleSheet.create({
     color: Colors.textPrimary,
     marginBottom: 2,
   },
-  logTime: {
+  logStatus: {
     fontSize: 14,
-    fontFamily: Typography.fontRegular,
-    color: Colors.textSecondary,
+    fontFamily: Typography.fontMedium,
   },
   logRight: {
     alignItems: "flex-end",
   },
-  editButton: {
+  logActions: {
+    flexDirection: "row",
+    alignItems: "center",
     marginLeft: Spacing.sm,
+    gap: 6,
+  },
+  editButton: {
     padding: Spacing.xs,
     backgroundColor: "#F4F7FF",
     borderRadius: 10,
-  },
-  typeBadge: {
-    flexDirection: "row",
-    alignItems: "center",
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 12,
-    marginBottom: 4,
-  },
-  cookingBadge: {
-    backgroundColor: "#f0fdf4",
-  },
-  reheatingBadge: {
-    backgroundColor: "#fff7ed",
-  },
-  typeText: {
-    fontSize: 12,
-    fontFamily: Typography.fontMedium,
-    marginLeft: 4,
   },
   cookingText: {
     color: "#22c55e",

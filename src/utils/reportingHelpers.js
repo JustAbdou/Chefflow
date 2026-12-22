@@ -3,7 +3,7 @@
  * Checklist rules match DashboardScreen recountOpeningClosing (every definition task has completed === true for that date).
  * Fridge rules mirror FridgeTempLogsScreen.fetchLogs row shape; a fridge counts complete only when both AM and PM have non-empty saved values (same as both period badges showing "logged").
  * Delivery: at least one deliverylogs doc with createdAt on that local day, or deliverydaystatus/{dateKey}.noDelivery === true (DeliveryTempLogsScreen).
- * Cooking/Reheating: at least one coolingreheating doc with createdAt on that local day (CoolingAndReheatingScreen).
+ * Cooking/Reheating: at least one active coolingreheating doc with createdAt on that local day (CoolingAndReheatingScreen). Deleted logs are ignored.
  *
  * A check is overdue only after its local calendar day has ended. Incomplete checks for today or a future day are not yet due.
  * This module has no React Native imports so the same rules can later run in a scheduled email job.
@@ -140,6 +140,7 @@ export function isDeliveryTempsDayComplete(localDate, deliveryLogDocs, noDeliver
 export function isCookingReheatingDayComplete(localDate, coolingReheatingDocs) {
   for (const docSnap of coolingReheatingDocs) {
     const data = docData(docSnap);
+    if (data?.deleted === true) continue;
     if (isFirestoreTimestampOnLocalDay(data.createdAt, localDate)) return true;
   }
   return false;

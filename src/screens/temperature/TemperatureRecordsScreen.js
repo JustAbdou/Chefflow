@@ -55,10 +55,12 @@ const TemperatureRecordsScreen = ({ navigation }) => {
       // Fetch cooling and reheating logs from /restaurants/{restaurantId}/coolingreheating
       const coolingReheatingQuery = query(getRestaurantCollection(restaurantId, "coolingreheating"), orderBy("createdAt", "desc"));
       const coolingReheatingSnapshot = await getDocs(coolingReheatingQuery);
-      const coolingReheatingItems = coolingReheatingSnapshot.docs.map(doc => ({
-        id: doc.id,
-        ...doc.data(),
-      }));
+      const coolingReheatingItems = coolingReheatingSnapshot.docs
+        .map(doc => ({
+          id: doc.id,
+          ...doc.data(),
+        }))
+        .filter(log => log.deleted !== true);
       setCoolingReheatingLogs(coolingReheatingItems);
     } catch (error) {
       console.error("Error fetching temperature records:", error);

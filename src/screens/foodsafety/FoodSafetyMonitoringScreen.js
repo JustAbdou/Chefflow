@@ -69,7 +69,7 @@ const FoodSafetyMonitoringScreen = ({ navigation }) => {
     },
     {
       title: 'Thermometer Calibration',
-      subtitle: 'Log thermometer calibration',
+      subtitle: 'Check probe accuracy',
       icon: 'thermometer-outline',
       iconColor: Colors.primary,
       screen: 'ThermometerCalibration',

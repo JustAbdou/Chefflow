@@ -142,6 +142,7 @@ function isDeliveryTempsDayComplete(localDate, deliveryLogDocs, noDeliveryByDate
 function isCookingReheatingDayComplete(localDate, coolingReheatingDocs) {
   for (const docSnap of coolingReheatingDocs) {
     const data = docData(docSnap);
+    if (data?.deleted === true) continue;
     if (isFirestoreTimestampOnLocalDay(data.createdAt, localDate)) return true;
   }
   return false;

@@ -19,6 +19,7 @@ import { Ionicons } from "@expo/vector-icons";
 import { getDocs, addDoc, updateDoc, query, where, Timestamp, orderBy } from "firebase/firestore";
 import { useRestaurant } from "../../contexts/RestaurantContext";
 import { getRestaurantCollection, getRestaurantDoc } from "../../utils/firestoreHelpers";
+import { isActiveTemperatureLog, softDeleteTemperatureLog } from "../../utils/temperatureLogHelpers";
 import DateTimePickerModal from "react-native-modal-datetime-picker";
 import Button from "../../components/ui/Button";
 
@@ -40,6 +41,7 @@ export default function CoolingScreen({ navigation }) {
   const [saving, setSaving] = useState(false);
   const [selectedDate, setSelectedDate] = useState(new Date());
   const [showDatePicker, setShowDatePicker] = useState(false);
+  const [expandedLogId, setExpandedLogId] = useState(null);
 
   // Form state
   const [foodItem, setFoodItem] = useState("");
@@ -85,10 +87,13 @@ export default function CoolingScreen({ navigation }) {
       let allLogs = [];
       logsSnapshot.forEach(docSnap => {
         const data = docSnap.data();
-        allLogs.push({
+        const log = {
           id: docSnap.id,
           ...data,
-        });
+        };
+        if (isActiveTemperatureLog(log)) {
+          allLogs.push(log);
+        }
       });
 
       // Sort by createdAt timestamp (newest first)
@@ -145,6 +150,39 @@ export default function CoolingScreen({ navigation }) {
     setMethod(log.method || "");
     setEndTemp(log.end_temp != null ? String(log.end_temp) : "");
     setShowAddModal(true);
+  };
+
+  const handleDeleteLog = (log) => {
+    if (!restaurantId || !log?.id) return;
+    Alert.alert(
+      "Delete cooling log",
+      `Delete the cooling log for ${log.item || "this item"}? It will be removed from active records.`,
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Delete",
+          style: "destructive",
+          onPress: async () => {
+            try {
+              await softDeleteTemperatureLog(restaurantId, "cooling", log.id);
+              setLogs((current) => current.filter((item) => item.id !== log.id));
+              setExpandedLogId((current) => (current === log.id ? null : current));
+              if (editingLog?.id === log.id) closeModal();
+            } catch (error) {
+              console.error("Error deleting cooling log:", error);
+              Alert.alert("Error", "Failed to delete cooling log");
+            }
+          },
+        },
+      ]
+    );
+  };
+
+  const coolingSummary = (log) => {
+    const start = log.start_temp != null && String(log.start_temp).trim() !== "" ? `${log.start_temp}°C` : "—";
+    const end = log.end_temp != null && String(log.end_temp).trim() !== "" ? `${log.end_temp}°C` : "—";
+    const time = log.cooling_time != null && String(log.cooling_time).trim() !== "" ? String(log.cooling_time).trim() : "—";
+    return `${start} → ${end} · ${time}`;
   };
 
   const handleSaveLog = async () => {
@@ -227,16 +265,6 @@ export default function CoolingScreen({ navigation }) {
       year: 'numeric',
       month: 'long',
       day: 'numeric'
-    });
-  };
-
-  const formatTime = (timestamp) => {
-    if (!timestamp) return '';
-    const date = timestamp.toDate?.() || new Date(timestamp);
-    return date.toLocaleTimeString('en-US', {
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: true
     });
   };
 
@@ -327,37 +355,53 @@ export default function CoolingScreen({ navigation }) {
               </Text>
             </View>
           ) : (
-            selectedDateLogs.map((log) => (
-              <View key={log.id} style={styles.logCard}>
-                <View style={styles.logHeader}>
-                  <View style={styles.logInfo}>
-                    <Text style={styles.logItemName}>{log.item}</Text>
-                    <Text style={styles.logTime}>{formatTime(log.createdAt)}</Text>
-                  </View>
-                  <View style={styles.logRight}>
-                    <View style={styles.coolingBadge}>
-                      <Ionicons name="snow" size={12} color="#3b82f6" />
-                      <Text style={styles.coolingText}>Cooling</Text>
+            selectedDateLogs.map((log) => {
+              const expanded = expandedLogId === log.id;
+              return (
+                <TouchableOpacity
+                  key={log.id}
+                  style={styles.logCard}
+                  onPress={() => setExpandedLogId(expanded ? null : log.id)}
+                  activeOpacity={0.85}
+                  accessibilityLabel={expanded ? "Collapse cooling log" : "Expand cooling log"}
+                >
+                  <View style={styles.logHeader}>
+                    <View style={styles.logInfo}>
+                      <Text style={styles.logItemName} numberOfLines={1}>{log.item}</Text>
+                      <Text style={styles.logMeta} numberOfLines={1}>{coolingSummary(log)}</Text>
                     </View>
-                    <View style={styles.coolingDetails}>
-                      <Text style={styles.coolingLabel}>Start: <Text style={styles.temperatureValue}>{log.start_temp}°C</Text></Text>
-                      <Text style={styles.coolingLabel}>Time: <Text style={styles.temperatureValue}>{log.cooling_time}</Text></Text>
-                      <Text style={styles.coolingLabel}>Method: <Text style={styles.temperatureValue}>{log.method?.trim() ? log.method : '--'}</Text></Text>
-                      <Text style={styles.coolingLabel}>End: <Text style={styles.temperatureValue}>{log.end_temp}°C</Text></Text>
+                    <View style={styles.logActions}>
+                      <TouchableOpacity
+                        style={styles.editButton}
+                        onPress={() => openEditModal(log)}
+                        activeOpacity={0.7}
+                        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                        accessibilityLabel="Edit log"
+                      >
+                        <Ionicons name="pencil" size={18} color={Colors.primary} />
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={styles.editButton}
+                        onPress={() => handleDeleteLog(log)}
+                        activeOpacity={0.7}
+                        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                        accessibilityLabel="Delete log"
+                      >
+                        <Ionicons name="trash-outline" size={18} color="#dc2626" />
+                      </TouchableOpacity>
                     </View>
                   </View>
-                  <TouchableOpacity
-                    style={styles.editButton}
-                    onPress={() => openEditModal(log)}
-                    activeOpacity={0.7}
-                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                    accessibilityLabel="Edit log"
-                  >
-                    <Ionicons name="pencil" size={18} color={Colors.primary} />
-                  </TouchableOpacity>
-                </View>
-              </View>
-            ))
+                  {expanded ? (
+                    <View style={styles.expandedDetails}>
+                      <Text style={styles.detailRow}>Start: <Text style={styles.temperatureValue}>{log.start_temp}°C</Text></Text>
+                      <Text style={styles.detailRow}>Time: <Text style={styles.temperatureValue}>{log.cooling_time}</Text></Text>
+                      <Text style={styles.detailRow}>Method: <Text style={styles.temperatureValue}>{log.method?.trim() ? log.method : "--"}</Text></Text>
+                      <Text style={styles.detailRow}>End: <Text style={styles.temperatureValue}>{log.end_temp}°C</Text></Text>
+                    </View>
+                  ) : null}
+                </TouchableOpacity>
+              );
+            })
           )}
         </View>
       </ScrollView>
@@ -636,47 +680,37 @@ const styles = StyleSheet.create({
     color: Colors.textPrimary,
     marginBottom: 2,
   },
-  logTime: {
-    fontSize: 14,
+  logMeta: {
+    marginTop: 2,
+    fontSize: 13,
     fontFamily: Typography.fontRegular,
     color: Colors.textSecondary,
   },
-  logRight: {
-    alignItems: "flex-end",
+  logActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    marginLeft: Spacing.sm,
+    gap: 6,
   },
   editButton: {
-    marginLeft: Spacing.sm,
     padding: Spacing.xs,
     backgroundColor: "#F4F7FF",
     borderRadius: 10,
   },
-  coolingBadge: {
-    flexDirection: "row",
-    alignItems: "center",
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 12,
-    marginBottom: 4,
-    backgroundColor: "#eff6ff",
+  expandedDetails: {
+    marginTop: Spacing.sm,
+    paddingTop: Spacing.sm,
+    borderTopWidth: 1,
+    borderTopColor: "#e2e8f0",
+    gap: 4,
   },
-  coolingText: {
-    fontSize: 12,
-    fontFamily: Typography.fontMedium,
-    marginLeft: 4,
-    color: "#3b82f6",
-  },
-  coolingDetails: {
-    alignItems: "flex-end",
-    marginTop: 4,
-  },
-  coolingLabel: {
-    fontSize: 12,
+  detailRow: {
+    fontSize: 13,
     fontFamily: Typography.fontRegular,
     color: Colors.textSecondary,
-    marginBottom: 2,
   },
   temperatureValue: {
-    fontSize: 12,
+    fontSize: 13,
     fontFamily: Typography.fontBold,
     color: Colors.textPrimary,
   },
