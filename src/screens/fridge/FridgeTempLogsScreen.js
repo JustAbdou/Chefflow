@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback, useRef } from "react";
+import React, { useEffect, useState, useCallback, useRef, useMemo } from "react";
 import {
   View,
   Text,
@@ -35,6 +35,7 @@ import { Spacing } from "../../constants/Spacing";
 import { getAndroidTitleMargin } from "../../utils/responsive";
 import useNavigationBar from "../../hooks/useNavigationBar";
 import { useFocusEffect } from "@react-navigation/native";
+import ChecklistProgress from "../../components/checklist/ChecklistProgress";
 
 function fridgeDayKey(date) {
   const day = date instanceof Date ? date : new Date(date);
@@ -663,6 +664,15 @@ export default function FridgeTempLogsScreen({ navigation }) {
 
   // Filter logs - show all logs for now
   const filteredLogs = logs;
+  const fridgeProgress = useMemo(() => {
+    const total = filteredLogs.length * 2;
+    const done = filteredLogs.reduce((count, log) => {
+      const amSaved = String(log.temperatureAM || "").trim() !== "";
+      const pmSaved = String(log.temperaturePM || "").trim() !== "";
+      return count + (amSaved ? 1 : 0) + (pmSaved ? 1 : 0);
+    }, 0);
+    return { done, total };
+  }, [filteredLogs]);
 
   // Format the selected date
   const formatSelectedDate = (date) => {
@@ -711,6 +721,14 @@ export default function FridgeTempLogsScreen({ navigation }) {
             <Text style={styles.subtitle}>Daily Temperature Logs</Text>
           </View>
         </View>
+
+        {!loading || filteredLogs.length > 0 ? (
+          <ChecklistProgress
+            done={fridgeProgress.done}
+            total={fridgeProgress.total}
+            emptyText="No fridges configured"
+          />
+        ) : null}
 
         {/* Date Selector */}
         <TouchableOpacity style={styles.dateSelector} onPress={() => setShowDatePicker(true)}>
@@ -910,7 +928,8 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "space-between",
     marginHorizontal: Spacing.lg,
-    marginVertical: Spacing.md,
+    marginTop: Spacing.md,
+    marginBottom: Spacing.md,
     padding: Spacing.md,
     backgroundColor: "#f8fafc",
     borderRadius: 12,

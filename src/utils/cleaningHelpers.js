@@ -303,21 +303,9 @@ export function formatPeriodLabel(frequency, date) {
   return formatDailyLabel(date)
 }
 
-export function formatCompletedWhen(value) {
-  if (!value) return ''
-  let date = null
-  if (typeof value?.toDate === 'function') date = value.toDate()
-  else if (value instanceof Date) date = value
-  else if (typeof value === 'string' || typeof value === 'number') date = new Date(value)
-  if (!date || Number.isNaN(date.getTime())) return ''
-  return date.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })
-}
-
 export function completionCaption(row) {
   if (!row?.completed) return row?.overdue ? 'Overdue' : ''
-  const when = formatCompletedWhen(row.completedAt)
-  if (row.completedByName && when) return `${row.completedByName} · ${when}`
-  return row.completedByName || when || 'Completed'
+  return row.completedByName || ''
 }
 
 export function frequencyLabel(frequency) {

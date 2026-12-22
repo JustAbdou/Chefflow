@@ -34,6 +34,7 @@ import {
   tasksDueForPeriod,
 } from "../../utils/cleaningHelpers"
 import { reconcileCleaningPeriod, setCleaningCompleted } from "../../utils/cleaningSync"
+import ChecklistProgress from "../../components/checklist/ChecklistProgress"
 
 export default function CleaningChecklistScreen({ navigation }) {
   const { restaurantId } = useRestaurant()
@@ -72,7 +73,6 @@ export default function CleaningChecklistScreen({ navigation }) {
     [frequency, selectedDate, taskDefs, logs]
   )
   const canGoForward = nextPeriodAllowed(frequency, selectedDate)
-  const progress = period.total === 0 ? 0 : Math.round((period.done / period.total) * 100)
 
   useEffect(() => {
     if (!restaurantId) {
@@ -174,10 +174,6 @@ export default function CleaningChecklistScreen({ navigation }) {
     }
   }
 
-  const progressText = period.total === 0
-    ? "Nothing scheduled"
-    : `${period.done} of ${period.total} complete${period.overdue ? ` · ${period.overdue} overdue` : ""}`
-
   return (
     <SafeAreaView style={styles.safeArea}>
       <ScrollView
@@ -213,14 +209,11 @@ export default function CleaningChecklistScreen({ navigation }) {
           })}
         </View>
 
-        <View style={styles.progressBlock}>
-          <Text style={styles.progressText}>{progressText}</Text>
-          {period.total > 0 ? (
-            <View style={styles.progressTrack}>
-              <View style={[styles.progressFill, { width: `${progress}%` }]} />
-            </View>
-          ) : null}
-        </View>
+        <ChecklistProgress
+          done={period.done}
+          total={period.total}
+          suffix={period.overdue ? ` · ${period.overdue} overdue` : ""}
+        />
 
         <View style={styles.periodNav}>
           <TouchableOpacity style={styles.navBtn} onPress={() => shiftPeriod(-1)} activeOpacity={0.7}>
@@ -350,10 +343,6 @@ const styles = StyleSheet.create({
   segmentBtnOn: { backgroundColor: Colors.primary },
   segmentText: { fontFamily: Typography.fontMedium, fontSize: 14, color: Colors.textSecondary },
   segmentTextOn: { color: "#fff", fontFamily: Typography.fontBold },
-  progressBlock: { marginHorizontal: Spacing.lg, marginTop: Spacing.md },
-  progressText: { fontFamily: Typography.fontMedium, fontSize: 14, color: Colors.textSecondary, marginBottom: 8 },
-  progressTrack: { height: 8, borderRadius: 8, backgroundColor: Colors.gray200, overflow: "hidden" },
-  progressFill: { height: 8, borderRadius: 8, backgroundColor: Colors.primary },
   periodNav: {
     flexDirection: "row",
     alignItems: "center",

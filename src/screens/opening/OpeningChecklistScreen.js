@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import {
   View,
   Text,
@@ -7,10 +7,7 @@ import {
   ScrollView,
   ActivityIndicator,
   RefreshControl,
-  Modal,
-  TextInput,
-  KeyboardAvoidingView,
-  Platform,
+  Alert,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
@@ -20,7 +17,6 @@ import { Spacing } from "../../constants/Spacing";
 import useNavigationBar from "../../hooks/useNavigationBar";
 import { getAndroidTitleMargin } from "../../utils/responsive";
 import {
-  getDocs,
   addDoc,
   serverTimestamp,
   onSnapshot,
@@ -34,6 +30,8 @@ import { auth } from "../../../firebase";
 import { getFormattedTodayDate } from "../../utils/dateUtils";
 import DateTimePickerModal from "react-native-modal-datetime-picker";
 import { getLocalDateKey } from "../../utils/cleaningHelpers";
+import ChecklistProgress from "../../components/checklist/ChecklistProgress";
+import ChecklistTaskRow from "../../components/checklist/ChecklistTaskRow";
 
 export default function OpeningChecklistScreen({ navigation }) {
   const { restaurantId } = useRestaurant();
@@ -46,6 +44,7 @@ export default function OpeningChecklistScreen({ navigation }) {
   const [logsForDate, setLogsForDate] = useState({});
   const [modalVisible, setModalVisible] = useState(false);
   const [taskName, setTaskName] = useState("");
+  const pendingRef = useRef(new Set());
 
   // Hide Android navigation bar
   const navigationBar = useNavigationBar();
@@ -58,6 +57,10 @@ export default function OpeningChecklistScreen({ navigation }) {
   }, []);
 
   const dateKey = useMemo(() => getLocalDateKey(selectedDate), [selectedDate]);
+  const completedCount = useMemo(
+    () => tasks.filter((task) => logsForDate[task.id]?.completed === true).length,
+    [tasks, logsForDate]
+  );
 
   // Subscribe to opening tasks (definitions) in real time
   useEffect(() => {
@@ -144,7 +147,8 @@ export default function OpeningChecklistScreen({ navigation }) {
 
   // Toggle completion for a task on the selected date
   const toggleTaskDone = async (task) => {
-    if (!restaurantId || !auth.currentUser) return;
+    if (!restaurantId || !auth.currentUser || pendingRef.current.has(task.id)) return;
+    pendingRef.current.add(task.id);
     const existing = logsForDate[task.id];
     const nextCompleted = !(existing && existing.completed === true);
     try {
@@ -167,6 +171,9 @@ export default function OpeningChecklistScreen({ navigation }) {
       );
     } catch (e) {
       console.error("Error updating opening task log:", e);
+      Alert.alert("Could not update", "The task was not saved. Try again.");
+    } finally {
+      pendingRef.current.delete(task.id);
     }
   };
 
@@ -181,23 +188,34 @@ export default function OpeningChecklistScreen({ navigation }) {
     <SafeAreaView style={styles.safeArea}>
       <ScrollView
         style={{ flex: 1 }}
-        contentContainerStyle={{ paddingBottom: 40 }}
+        contentContainerStyle={{ paddingBottom: 100 }}
         refreshControl={
-          <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={onRefresh}
+            colors={[Colors.primary]}
+            tintColor={Colors.primary}
+          />
         }
       >
         {/* Header */}
         <View style={styles.header}>
-          <View style={styles.backHeader}>
-            <TouchableOpacity style={styles.backButton} onPress={() => navigation.goBack()} activeOpacity={0.7}>
-              <Text style={styles.backArrow}>‹</Text>
-            </TouchableOpacity>
-            <View style={styles.titleContainer}>
-              <Text style={styles.title}>Opening Checklist</Text>
-              <Text style={styles.date}>{currentDate}</Text>
-            </View>
+          <TouchableOpacity style={styles.backButton} onPress={() => navigation.goBack()} activeOpacity={0.7}>
+            <Text style={styles.backArrow}>‹</Text>
+          </TouchableOpacity>
+          <View style={styles.headerContent}>
+            <Text style={styles.title}>Opening Checklist</Text>
+            <Text style={styles.subtitle}>{currentDate}</Text>
           </View>
         </View>
+
+        {!loading ? (
+          <ChecklistProgress
+            done={completedCount}
+            total={tasks.length}
+            emptyText="No opening tasks"
+          />
+        ) : null}
 
         <TouchableOpacity
           style={styles.dateSelector}
@@ -232,65 +250,24 @@ export default function OpeningChecklistScreen({ navigation }) {
         {/* Tasks List */}
         <View style={styles.section}>
           {loading ? (
-            <ActivityIndicator size="large" style={{ marginTop: 40 }} />
+            <ActivityIndicator size="large" style={{ marginTop: 32 }} color={Colors.primary} />
+          ) : tasks.length === 0 ? (
+            <View style={styles.emptyBox}>
+              <Ionicons name="sunny-outline" size={40} color={Colors.gray400} />
+              <Text style={styles.emptyTitle}>No opening tasks</Text>
+              <Text style={styles.emptySub}>Use Manage tasks to add an opening task.</Text>
+            </View>
           ) : (
-            <>
-              {/* All Tasks */}
-              {tasks.length > 0 && (
-                <>
-                  <View style={styles.sectionHeader}>
-                    <Text style={styles.sectionTitle}>Opening Tasks ({tasks.length})</Text>
-                  </View>
-                  <View style={styles.tasksContainer}>
-                    {tasks.map((task) => (
-                      <TouchableOpacity
-                        key={task.id}
-                        style={styles.taskCard}
-                        onPress={() => toggleTaskDone(task)}
-                        activeOpacity={0.7}
-                      >
-                        <View style={styles.taskLeft}>
-                          {logsForDate[task.id]?.completed === true ? (
-                            <Ionicons name="checkmark-circle" size={24} color="#2563eb" style={styles.checkCircle} />
-                          ) : (
-                            <Ionicons name="ellipse-outline" size={24} color="#A0A7B3" style={styles.checkCircle} />
-                          )}
-                          <View style={styles.taskContent}>
-                            <Text
-                              style={[
-                                styles.taskTitle,
-                                logsForDate[task.id]?.completed === true && {
-                                  textDecorationLine: "line-through",
-                                  opacity: 0.6,
-                                },
-                              ]}
-                            >
-                              {task.title}
-                            </Text>
-                          </View>
-                        </View>
-                      </TouchableOpacity>
-                    ))}
-                  </View>
-                </>
-              )}
-
-              {/* Empty state */}
-              {tasks.length === 0 && (
-                <>
-                  <Text style={styles.emptyState}>No opening tasks found.</Text>
-                  <Text style={[styles.emptyState, {marginTop: 10, fontSize: 14}]}>
-                    Restaurant ID: {restaurantId || 'Not found'}
-                  </Text>
-                  <Text style={[styles.emptyState, {marginTop: 5, fontSize: 14}]}>
-                    Total tasks in state: {tasks.length}
-                  </Text>
-                  <Text style={[styles.emptyState, {marginTop: 5, fontSize: 14}]}>
-                    User authenticated: {auth.currentUser ? 'Yes' : 'No'}
-                  </Text>
-                </>
-              )}
-            </>
+            <View style={styles.tasksContainer}>
+              {tasks.map((task) => (
+                <ChecklistTaskRow
+                  key={task.id}
+                  title={task.title}
+                  completed={logsForDate[task.id]?.completed === true}
+                  onPress={() => toggleTaskDone(task)}
+                />
+              ))}
+            </View>
           )}
         </View>
       </ScrollView>
@@ -315,60 +292,49 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: "#fff",
   },
-  appTitle: {
-    fontFamily: Typography.fontBold,
-    fontSize: 28,
-    color: "#2563eb",
-    textAlign: "center",
-    marginTop: 12,
-    marginBottom: 8,
-  },
   header: {
-    paddingHorizontal: Spacing.lg,
-    paddingTop: Spacing.lg + getAndroidTitleMargin(),
-    paddingBottom: Spacing.md,
-  },
-  backHeader: {
     flexDirection: "row",
     alignItems: "center",
-    alignSelf: "flex-start",
-    width: "100%",
+    paddingHorizontal: Spacing.lg,
+    paddingTop: Spacing.lg + getAndroidTitleMargin(),
+    paddingBottom: Spacing.sm,
   },
   backButton: {
-    marginRight: Spacing.md,
     padding: Spacing.xs,
+    marginRight: Spacing.sm,
   },
   backArrow: {
-    fontSize: 35,
+    fontSize: 32,
     color: Colors.textPrimary,
     fontWeight: "300",
   },
-  titleContainer: {
+  headerContent: {
     flex: 1,
   },
   title: {
-    fontSize: 26,
+    fontSize: 24,
     fontFamily: Typography.fontBold,
     color: Colors.textPrimary,
   },
-  date: {
-    fontSize: Typography.md,
+  subtitle: {
+    fontSize: 15,
+    fontFamily: Typography.fontRegular,
     color: Colors.textSecondary,
-    marginTop: Spacing.xs,
+    marginTop: 4,
   },
   section: {
     paddingHorizontal: Spacing.lg,
-    marginTop: Spacing.md,
   },
   dateSelector: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
     marginHorizontal: Spacing.lg,
+    marginTop: Spacing.md,
     marginBottom: Spacing.md,
     padding: Spacing.md,
     backgroundColor: "#f8fafc",
-    borderRadius: 12,
+    borderRadius: 16,
     borderWidth: 1,
     borderColor: "#e2e8f0",
   },
@@ -391,52 +357,29 @@ const styles = StyleSheet.create({
     fontFamily: Typography.fontSemiBold,
     color: Colors.textPrimary,
   },
-  sectionHeader: {
-    flexDirection: "row",
-    justifyContent: "space-between",
+  emptyBox: {
     alignItems: "center",
-    marginVertical: Spacing.md,
+    paddingVertical: Spacing.xl * 1.5,
+    paddingHorizontal: Spacing.lg,
+    backgroundColor: "#F9FAFB",
+    borderRadius: 16,
   },
-  sectionTitle: {
-    fontSize: 20,
+  emptyTitle: {
+    marginTop: Spacing.md,
     fontFamily: Typography.fontBold,
+    fontSize: 17,
     color: Colors.textPrimary,
-  },
-  emptyState: {
     textAlign: "center",
-    marginTop: 40,
-    fontSize: Typography.md,
+  },
+  emptySub: {
+    marginTop: Spacing.sm,
+    fontSize: 14,
     color: Colors.textSecondary,
-    fontStyle: 'italic',
+    textAlign: "center",
+    lineHeight: 20,
   },
   tasksContainer: {
     gap: Spacing.md,
-  },
-  taskCard: {
-    backgroundColor: "#f8fafc",
-    borderRadius: 16,
-    flexDirection: "row",
-    alignItems: "center",
-    paddingVertical: 18,
-    paddingHorizontal: 16,
-    justifyContent: "space-between",
-  },
-  taskLeft: {
-    flexDirection: "row",
-    alignItems: "center",
-    flex: 1,
-  },
-  checkCircle: {
-    marginRight: 14,
-  },
-  taskContent: {
-    flex: 1,
-  },
-  taskTitle: {
-    fontFamily: Typography.fontBold,
-    fontSize: 18,
-    color: "#111",
-    marginBottom: 2,
   },
   manageBtn: {
     flexDirection: "row",
