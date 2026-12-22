@@ -18,3 +18,4 @@ export const acceptInvitation = (data) => callFunction('acceptInvitation', data)
 export const listRestaurantStaff = (data) => callFunction('listRestaurantStaff', data);
 export const updateStaffMembership = (data) => callFunction('updateStaffMembership', data);
 export const removeStaffMembership = (data) => callFunction('removeStaffMembership', data);
+export const deleteStaffUser = (data) => callFunction('deleteStaffUser', data);

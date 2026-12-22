@@ -1,5 +1,5 @@
 // Import the functions you need from the SDKs you need
-import { initializeApp } from "firebase/app";
+import { initializeApp, getApps } from "firebase/app";
 import { 
   getFirestore, 
   connectFirestoreEmulator,
@@ -12,6 +12,7 @@ import {
 } from "firebase/firestore";
 import { 
   initializeAuth,
+  getAuth,
   getReactNativePersistence
 } from "firebase/auth";
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -34,14 +35,32 @@ const firebaseConfig = {
 
 
 
+function getOrCreateApp(name) {
+  const existing = getApps().find((firebaseApp) => firebaseApp.name === name);
+  if (existing) return existing;
+  return name === '[DEFAULT]'
+    ? initializeApp(firebaseConfig)
+    : initializeApp(firebaseConfig, name);
+}
+
+function getOrCreateAuth(firebaseApp, usePersistentAuth) {
+  try {
+    return usePersistentAuth
+      ? initializeAuth(firebaseApp, { persistence: getReactNativePersistence(AsyncStorage) })
+      : getAuth(firebaseApp);
+  } catch (error) {
+    return getAuth(firebaseApp);
+  }
+}
+
 // Initialize Firebase app
-const app = initializeApp(firebaseConfig);
-export { app };
+const app = getOrCreateApp('[DEFAULT]');
+const secondaryApp = getOrCreateApp('secondary');
+export { app, secondaryApp };
 
 // Initialize Firebase Authentication with AsyncStorage persistence
-export const auth = initializeAuth(app, {
-  persistence: getReactNativePersistence(AsyncStorage)
-});
+export const auth = getOrCreateAuth(app, true);
+export const secondaryAuth = getOrCreateAuth(secondaryApp, false);
 
 // Initialize Firestore with specific settings to resolve connection issues
 export const db = getFirestore(app);

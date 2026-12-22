@@ -2,7 +2,7 @@ import React, { useCallback, useState } from 'react';
 import { View, Text, StyleSheet, ScrollView, Alert, TouchableOpacity } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
-import { deleteDoc, doc, getDoc, updateDoc } from 'firebase/firestore';
+import { doc, getDoc, updateDoc } from 'firebase/firestore';
 import Button from '../../components/ui/Button';
 import Input from '../../components/ui/Input';
 import { Colors, Spacing, Typography } from '../../constants';
@@ -12,15 +12,14 @@ import { useRestaurant } from '../../contexts/RestaurantContext';
 import {
   inviteStaff,
   listRestaurantStaff,
-  removeStaffMembership,
   updateStaffMembership,
 } from '../../services/cloudFunctions';
+import { deleteStaffUserCompletely } from '../../services/deleteStaffUser';
 import { isFunctionUnavailable, loadRestaurantTeam } from '../../services/restaurantTeam';
-import { restaurantIdsFromUser } from '../../utils/permissions';
 
 const StaffManagementScreen = () => {
   const navigation = useNavigation();
-  const { restaurantId, restaurantDisplayName } = useRestaurant();
+  const { restaurantId, restaurantDisplayName, user } = useRestaurant();
   const [staff, setStaff] = useState([]);
   const [email, setEmail] = useState('');
   const [fullName, setFullName] = useState('');
@@ -93,22 +92,6 @@ const StaffManagementScreen = () => {
     }
   };
 
-  const removeExistingMember = async (member) => {
-    if (member.restaurantUserId) {
-      await deleteDoc(doc(db, 'restaurants', restaurantId, 'users', member.restaurantUserId));
-    }
-    if (!member.uid) return;
-    const userRef = doc(db, 'users', member.uid);
-    const userSnap = await getDoc(userRef);
-    if (!userSnap.exists()) return;
-    const userData = userSnap.data() || {};
-    const remaining = restaurantIdsFromUser(userData).filter((id) => id !== restaurantId);
-    await updateDoc(userRef, {
-      restaurantIds: remaining,
-      restaurantId: remaining[0] || null,
-    });
-  };
-
   const changeRole = async (member) => {
     const nextRole = member.role === 'manager' ? 'employee' : 'manager';
     try {
@@ -129,29 +112,36 @@ const StaffManagementScreen = () => {
   };
 
   const removeMember = (member) => {
+    const memberEmail = String(member.email || '').toLowerCase();
+    const isSelf = (user?.uid && member.uid === user.uid)
+      || (user?.email && memberEmail === String(user.email).toLowerCase());
+    if (isSelf) {
+      Alert.alert('Cannot delete user', 'You cannot delete your own account.');
+      return;
+    }
+    if (memberEmail === 'massibouldjenet@gmail.com') {
+      Alert.alert('Cannot delete user', 'The Super Admin account cannot be deleted.');
+      return;
+    }
     Alert.alert(
-      'Remove access',
-      `Remove ${member.fullName || member.email} from this restaurant only?`,
+      'Delete user',
+      `Delete ${member.fullName || member.email}? Their account and login will be permanently removed from the database.`,
       [
         { text: 'Cancel', style: 'cancel' },
         {
-          text: 'Remove',
+          text: 'Delete',
           style: 'destructive',
           onPress: async () => {
             try {
-              if (member.uid) {
-                try {
-                  await removeStaffMembership({ restaurantId, uid: member.uid });
-                  await load();
-                  return;
-                } catch (error) {
-                  if (!isFunctionUnavailable(error)) throw error;
-                }
-              }
-              await removeExistingMember(member);
+              await deleteStaffUserCompletely({
+                restaurantId,
+                uid: member.uid,
+                restaurantUserId: member.restaurantUserId,
+                email: member.email,
+              });
               await load();
             } catch (error) {
-              Alert.alert('Could not remove access', error.message || 'Please try again.');
+              Alert.alert('Could not delete user', error.message || 'Please try again.');
             }
           },
         },
@@ -205,9 +195,14 @@ const StaffManagementScreen = () => {
               <TouchableOpacity onPress={() => changeRole(member)}>
                 <Text style={styles.actionText}>Make {member.role === 'manager' ? 'employee' : 'manager'}</Text>
               </TouchableOpacity>
-              <TouchableOpacity onPress={() => removeMember(member)}>
-                <Text style={styles.removeText}>Remove</Text>
-              </TouchableOpacity>
+              {(user?.uid && member.uid === user.uid)
+                || (user?.email && String(member.email || '').toLowerCase() === String(user.email).toLowerCase())
+                || String(member.email || '').toLowerCase() === 'massibouldjenet@gmail.com'
+                ? null : (
+                <TouchableOpacity onPress={() => removeMember(member)}>
+                  <Text style={styles.removeText}>Delete</Text>
+                </TouchableOpacity>
+              )}
             </View>
           </View>
         ))}

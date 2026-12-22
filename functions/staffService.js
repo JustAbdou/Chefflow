@@ -8,6 +8,7 @@ const {
   restaurantIdsFromUser,
   countActiveManagers,
   normalizeRole,
+  isSuperAdminData,
 } = require('./authz');
 const {consumeRateLimit} = require('./rateLimit');
 const {enqueueEmail, processOutbox} = require('./emailOutbox');
@@ -287,11 +288,92 @@ async function updateStaffMembership(request) {
 }
 
 async function removeStaffMembership(request) {
-  const restaurantId = cleanText(request.data && request.data.restaurantId, {required: true, label: 'Restaurant ID'});
-  const targetUid = cleanText(request.data && request.data.uid, {required: true, label: 'User ID'});
-  const {auth} = await requireManagerOf(request, restaurantId);
+  return deleteStaffUser(request);
+}
 
-  const currentRole = await require('./authz').roleForRestaurant(targetUid, restaurantId);
+async function resolveDeleteTarget(request, restaurantId) {
+  const db = getFirestore();
+  let targetUid = cleanText(request.data && request.data.uid, {label: 'User ID'});
+  const restaurantUserId = cleanText(request.data && request.data.restaurantUserId, {label: 'Restaurant user ID'});
+  let email = cleanText(request.data && request.data.email, {label: 'Email', max: 160}).toLowerCase();
+
+  if (restaurantUserId) {
+    const restaurantUserSnap = await db.collection('restaurants').doc(restaurantId).collection('users').doc(restaurantUserId).get();
+    if (restaurantUserSnap.exists) {
+      const data = restaurantUserSnap.data() || {};
+      targetUid = targetUid || data.authUid || '';
+      email = email || String(data.email || '').trim().toLowerCase();
+    }
+  }
+
+  if (!targetUid && email) {
+    const claimSnap = await db.collection('userEmails').doc(email).get();
+    if (claimSnap.exists && claimSnap.data().uid) {
+      targetUid = claimSnap.data().uid;
+    }
+  }
+
+  if (!targetUid && email) {
+    const usersSnap = await db.collection('users').where('email', '==', email).limit(1).get();
+    if (!usersSnap.empty) targetUid = usersSnap.docs[0].id;
+  }
+
+  const user = targetUid ? await loadUser(targetUid) : {exists: false, data: null, id: targetUid};
+  if (user.exists) {
+    email = email || String(user.data.email || '').trim().toLowerCase();
+  }
+
+  return {targetUid, restaurantUserId, email, user};
+}
+
+async function deleteQueryDocs(querySnap) {
+  const db = getFirestore();
+  const batch = db.batch();
+  querySnap.docs.forEach((docSnap) => batch.delete(docSnap.ref));
+  if (!querySnap.empty) await batch.commit();
+}
+
+async function deleteRestaurantUserRecords(restaurantIds, targetUid, email, restaurantId, restaurantUserId) {
+  const db = getFirestore();
+  const ids = [...new Set([restaurantId, ...restaurantIds].filter(Boolean))];
+  for (const id of ids) {
+    const usersRef = db.collection('restaurants').doc(id).collection('users');
+    if (restaurantUserId && id === restaurantId) {
+      await usersRef.doc(restaurantUserId).delete().catch(() => {});
+    }
+    if (targetUid) {
+      await usersRef.doc(targetUid).delete().catch(() => {});
+      await deleteQueryDocs(await usersRef.where('authUid', '==', targetUid).get());
+    }
+    if (email) {
+      await deleteQueryDocs(await usersRef.where('email', '==', email).get());
+    }
+  }
+}
+
+async function deleteStaffUser(request) {
+  const restaurantId = cleanText(request.data && request.data.restaurantId, {required: true, label: 'Restaurant ID'});
+  const {auth} = await requireManagerOf(request, restaurantId);
+  const {targetUid, restaurantUserId, email, user} = await resolveDeleteTarget(request, restaurantId);
+
+  if (!targetUid && !restaurantUserId && !email) {
+    throw httpError('invalid-argument', 'User ID is required.');
+  }
+  if (targetUid && targetUid === auth.uid) {
+    throw httpError('failed-precondition', 'You cannot delete your own account.');
+  }
+  if (user.exists && (isSuperAdminData(user.data) || String(user.data.email || '').trim().toLowerCase() === 'massibouldjenet@gmail.com')) {
+    throw httpError('permission-denied', 'The Super Admin account cannot be deleted.');
+  }
+
+  const assignedRestaurantIds = user.exists ? restaurantIdsFromUser(user.data) : [restaurantId];
+  if (!assignedRestaurantIds.includes(restaurantId) && restaurantUserId) {
+    assignedRestaurantIds.push(restaurantId);
+  }
+
+  const currentRole = targetUid
+    ? await require('./authz').roleForRestaurant(targetUid, restaurantId)
+    : '';
   if (currentRole === 'manager' || currentRole === 'admin') {
     const managers = await countActiveManagers(restaurantId);
     if (managers <= 1) {
@@ -299,31 +381,37 @@ async function removeStaffMembership(request) {
     }
   }
 
+  if (targetUid) {
+    try {
+      await getAuth().deleteUser(targetUid);
+    } catch (error) {
+      if (error.code !== 'auth/user-not-found') {
+        throw httpError('internal', 'Could not delete the login account.');
+      }
+    }
+  }
+
   const db = getFirestore();
-  const userRef = db.collection('users').doc(targetUid);
-  await db.runTransaction(async (tx) => {
-    const userSnap = await tx.get(userRef);
-    if (!userSnap.exists) throw httpError('not-found', 'User not found.');
-    const userData = userSnap.data();
-    const remaining = restaurantIdsFromUser(userData).filter((id) => id !== restaurantId);
-    tx.set(userRef.collection('memberships').doc(restaurantId), {
-      restaurantId,
-      status: 'removed',
-      updatedAt: FieldValue.serverTimestamp(),
-    }, {merge: true});
-    tx.set(userRef, {
-      restaurantIds: remaining,
-      restaurantId: remaining[0] || null,
-      updatedAt: FieldValue.serverTimestamp(),
-    }, {merge: true});
-  });
+  if (targetUid) {
+    const memberships = await db.collection('users').doc(targetUid).collection('memberships').get();
+    await deleteQueryDocs(memberships);
+  }
+  await deleteRestaurantUserRecords(assignedRestaurantIds, targetUid, email, restaurantId, restaurantUserId);
+  if (email) {
+    await db.collection('userEmails').doc(email).delete().catch(() => {});
+    await deleteQueryDocs(await db.collection('invitations').where('email', '==', email).get());
+  }
+  if (targetUid) {
+    await db.collection('users').doc(targetUid).delete().catch(() => {});
+  }
 
   await writeAuditLog({
     actorUid: auth.uid,
-    action: 'staff.removedFromRestaurant',
+    action: 'staff.deleted',
     targetType: 'user',
-    targetId: targetUid,
+    targetId: targetUid || restaurantUserId || email,
     restaurantId,
+    details: {email: email || null},
   });
   return {ok: true};
 }
@@ -334,4 +422,5 @@ module.exports = {
   listRestaurantStaff,
   updateStaffMembership,
   removeStaffMembership,
+  deleteStaffUser,
 };

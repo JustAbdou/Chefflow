@@ -216,7 +216,8 @@ service cloud.firestore {
 
       match /memberships/{restaurantId} {
         allow read: if isSelf(uid) || isSuperAdmin() || canAccessRestaurant(restaurantId);
-        allow write: if false;
+        allow create, update: if false;
+        allow delete: if isSuperAdmin() || isManagerOf(restaurantId);
       }
     }
 

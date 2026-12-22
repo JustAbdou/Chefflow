@@ -406,6 +406,7 @@ exports.acceptInvitation = callable((request) => staffService.acceptInvitation(r
 exports.listRestaurantStaff = callable((request) => staffService.listRestaurantStaff(request));
 exports.updateStaffMembership = callable((request) => staffService.updateStaffMembership(request));
 exports.removeStaffMembership = callable((request) => staffService.removeStaffMembership(request));
+exports.deleteStaffUser = callable((request) => staffService.deleteStaffUser(request));
 
 exports.processEmailOutbox = onSchedule({
   schedule: 'every 15 minutes',

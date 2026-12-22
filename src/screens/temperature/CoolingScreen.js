@@ -19,7 +19,7 @@ import { Ionicons } from "@expo/vector-icons";
 import { getDocs, addDoc, updateDoc, query, where, Timestamp, orderBy } from "firebase/firestore";
 import { useRestaurant } from "../../contexts/RestaurantContext";
 import { getRestaurantCollection, getRestaurantDoc } from "../../utils/firestoreHelpers";
-import { isActiveTemperatureLog, softDeleteTemperatureLog } from "../../utils/temperatureLogHelpers";
+import { isActiveTemperatureLog, deleteTemperatureLog } from "../../utils/temperatureLogHelpers";
 import DateTimePickerModal from "react-native-modal-datetime-picker";
 import Button from "../../components/ui/Button";
 
@@ -156,7 +156,7 @@ export default function CoolingScreen({ navigation }) {
     if (!restaurantId || !log?.id) return;
     Alert.alert(
       "Delete cooling log",
-      `Delete the cooling log for ${log.item || "this item"}? It will be removed from active records.`,
+      `Delete the cooling log for ${log.item || "this item"}? It will be permanently deleted.`,
       [
         { text: "Cancel", style: "cancel" },
         {
@@ -164,7 +164,7 @@ export default function CoolingScreen({ navigation }) {
           style: "destructive",
           onPress: async () => {
             try {
-              await softDeleteTemperatureLog(restaurantId, "cooling", log.id);
+              await deleteTemperatureLog(restaurantId, "cooling", log.id);
               setLogs((current) => current.filter((item) => item.id !== log.id));
               setExpandedLogId((current) => (current === log.id ? null : current));
               if (editingLog?.id === log.id) closeModal();
