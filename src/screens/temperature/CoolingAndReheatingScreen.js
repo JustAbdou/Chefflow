@@ -16,9 +16,9 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons, Feather } from "@expo/vector-icons";
-import { getDocs, addDoc, serverTimestamp, query, where, Timestamp, orderBy } from "firebase/firestore";
+import { getDocs, addDoc, updateDoc, query, where, Timestamp, orderBy } from "firebase/firestore";
 import { useRestaurant } from "../../contexts/RestaurantContext";
-import { getRestaurantCollection } from "../../utils/firestoreHelpers";
+import { getRestaurantCollection, getRestaurantDoc } from "../../utils/firestoreHelpers";
 import DateTimePickerModal from "react-native-modal-datetime-picker";
 import Button from "../../components/ui/Button";
 
@@ -36,6 +36,8 @@ export default function CoolingAndReheatingScreen({ navigation }) {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [showAddModal, setShowAddModal] = useState(false);
+  const [editingLog, setEditingLog] = useState(null);
+  const [saving, setSaving] = useState(false);
   const [selectedDate, setSelectedDate] = useState(new Date());
   const [showDatePicker, setShowDatePicker] = useState(false);
 
@@ -114,6 +116,31 @@ export default function CoolingAndReheatingScreen({ navigation }) {
     fetchLogs();
   };
 
+  const resetForm = () => {
+    setFoodItem("");
+    setTemperature("");
+    setSelectedType("cooking");
+    setEditingLog(null);
+  };
+
+  const closeModal = () => {
+    setShowAddModal(false);
+    resetForm();
+  };
+
+  const openAddModal = () => {
+    resetForm();
+    setShowAddModal(true);
+  };
+
+  const openEditModal = (log) => {
+    setEditingLog(log);
+    setFoodItem(log.item || "");
+    setTemperature(log.temperature != null ? String(log.temperature) : "");
+    setSelectedType(log.type === "reheating" ? "reheating" : "cooking");
+    setShowAddModal(true);
+  };
+
   const handleSaveLog = async () => {
     if (!foodItem.trim()) {
       Alert.alert('Error', 'Please enter a food item name');
@@ -123,30 +150,45 @@ export default function CoolingAndReheatingScreen({ navigation }) {
       Alert.alert('Error', 'Please enter a temperature');
       return;
     }
+    if (!restaurantId || saving) return;
 
+    const nextItem = foodItem.trim();
+    const nextTemperature = temperature.trim();
+    const nextType = selectedType;
+
+    setSaving(true);
     try {
-      const coolingReheatingCollection = getRestaurantCollection(restaurantId, 'coolingreheating');
-      
-      await addDoc(coolingReheatingCollection, {
-        item: foodItem.trim(),
-        temperature: temperature.trim(),
-        type: selectedType,
-        createdAt: Timestamp.fromDate(selectedDate), // Use selected date as Timestamp
-      });
+      if (editingLog?.id) {
+        await updateDoc(getRestaurantDoc(restaurantId, 'coolingreheating', editingLog.id), {
+          item: nextItem,
+          temperature: nextTemperature,
+          type: nextType,
+        });
+        setLogs((current) =>
+          current.map((log) =>
+            log.id === editingLog.id
+              ? { ...log, item: nextItem, temperature: nextTemperature, type: nextType }
+              : log
+          )
+        );
+      } else {
+        const coolingReheatingCollection = getRestaurantCollection(restaurantId, 'coolingreheating');
+        await addDoc(coolingReheatingCollection, {
+          item: nextItem,
+          temperature: nextTemperature,
+          type: nextType,
+          createdAt: Timestamp.fromDate(selectedDate), // Use selected date as Timestamp
+        });
+      }
 
       console.log('✅ Cooking & reheating log saved successfully');
-      
-      // Reset form
-      setFoodItem("");
-      setTemperature("");
-      setSelectedType("cooking");
-      setShowAddModal(false);
-      
-      // Refresh logs
+      closeModal();
       fetchLogs();
     } catch (error) {
       console.error('❌ Error saving cooking & reheating log:', error);
-      Alert.alert('Error', 'Failed to save temperature log');
+      Alert.alert('Error', editingLog?.id ? 'Failed to update temperature log' : 'Failed to save temperature log');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -184,6 +226,9 @@ export default function CoolingAndReheatingScreen({ navigation }) {
   };
 
   const selectedDateLogs = getSelectedDateLogs();
+  const modalDate = editingLog?.createdAt
+    ? (editingLog.createdAt.toDate?.() || new Date(editingLog.createdAt))
+    : selectedDate;
 
   // Format the selected date
   const formatSelectedDate = (date) => {
@@ -236,7 +281,7 @@ export default function CoolingAndReheatingScreen({ navigation }) {
       >
         {/* Add New Log Section */}
         <View style={styles.addLogSection}>
-          <TouchableOpacity style={styles.addLogCard} onPress={() => setShowAddModal(true)}>
+          <TouchableOpacity style={styles.addLogCard} onPress={openAddModal}>
             <Ionicons name="add-circle" size={24} color={Colors.primary} />
             <Text style={styles.addLogText}>Add Temperature Log</Text>
           </TouchableOpacity>
@@ -275,6 +320,15 @@ export default function CoolingAndReheatingScreen({ navigation }) {
                     </View>
                     <Text style={styles.temperatureValue}>{log.temperature}°C</Text>
                   </View>
+                  <TouchableOpacity
+                    style={styles.editButton}
+                    onPress={() => openEditModal(log)}
+                    activeOpacity={0.7}
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                    accessibilityLabel="Edit log"
+                  >
+                    <Ionicons name="pencil" size={18} color={Colors.primary} />
+                  </TouchableOpacity>
                 </View>
               </View>
             ))
@@ -287,7 +341,7 @@ export default function CoolingAndReheatingScreen({ navigation }) {
         visible={showAddModal}
         transparent
         animationType="slide"
-        onRequestClose={() => setShowAddModal(false)}
+        onRequestClose={closeModal}
       >
         <SafeAreaView style={styles.modalSafeArea} edges={['bottom']}>
           <KeyboardAvoidingView
@@ -296,15 +350,15 @@ export default function CoolingAndReheatingScreen({ navigation }) {
             keyboardVerticalOffset={Platform.OS === "ios" ? 0 : 0}
           >
             <View style={styles.overlay}>
-              <TouchableOpacity style={styles.backdrop} onPress={() => setShowAddModal(false)} activeOpacity={1} />
+              <TouchableOpacity style={styles.backdrop} onPress={closeModal} activeOpacity={1} />
               <View style={styles.modal}>
                 {/* Header */}
                 <View style={styles.modalHeader}>
                   <View style={styles.titleContainer}>
-                    <Text style={styles.modalTitle}>Add Temperature Log</Text>
-                    <Text style={styles.modalDate}>{formatSelectedDate(selectedDate)}</Text>
+                    <Text style={styles.modalTitle}>{editingLog ? "Edit Temperature Log" : "Add Temperature Log"}</Text>
+                    <Text style={styles.modalDate}>{formatSelectedDate(modalDate)}</Text>
                   </View>
-                  <TouchableOpacity style={styles.closeButton} onPress={() => setShowAddModal(false)} activeOpacity={0.7}>
+                  <TouchableOpacity style={styles.closeButton} onPress={closeModal} activeOpacity={0.7}>
                     <Text style={styles.closeText}>×</Text>
                   </TouchableOpacity>
                 </View>
@@ -331,7 +385,7 @@ export default function CoolingAndReheatingScreen({ navigation }) {
                     onChangeText={setFoodItem}
                     placeholder="Enter food item name"
                     placeholderTextColor={Colors.gray200}
-                    autoFocus
+                    autoFocus={!editingLog}
                   />
                   
                   {/* Type Selection */}
@@ -403,8 +457,8 @@ export default function CoolingAndReheatingScreen({ navigation }) {
 
                 {/* Footer - Save Button */}
                 <View style={styles.modalFooter}>
-                  <Button onPress={handleSaveLog} disabled={!foodItem.trim() || !temperature.trim()} fullWidth size="lg">
-                    Save Log
+                  <Button onPress={handleSaveLog} disabled={!foodItem.trim() || !temperature.trim() || saving} loading={saving} fullWidth size="lg">
+                    {editingLog ? "Save Changes" : "Save Log"}
                   </Button>
                 </View>
               </View>
@@ -569,6 +623,12 @@ const styles = StyleSheet.create({
   },
   logRight: {
     alignItems: "flex-end",
+  },
+  editButton: {
+    marginLeft: Spacing.sm,
+    padding: Spacing.xs,
+    backgroundColor: "#F4F7FF",
+    borderRadius: 10,
   },
   typeBadge: {
     flexDirection: "row",

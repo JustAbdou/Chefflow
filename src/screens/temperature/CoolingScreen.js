@@ -16,9 +16,9 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
-import { getDocs, addDoc, serverTimestamp, query, where, Timestamp, orderBy } from "firebase/firestore";
+import { getDocs, addDoc, updateDoc, query, where, Timestamp, orderBy } from "firebase/firestore";
 import { useRestaurant } from "../../contexts/RestaurantContext";
-import { getRestaurantCollection } from "../../utils/firestoreHelpers";
+import { getRestaurantCollection, getRestaurantDoc } from "../../utils/firestoreHelpers";
 import DateTimePickerModal from "react-native-modal-datetime-picker";
 import Button from "../../components/ui/Button";
 
@@ -36,6 +36,8 @@ export default function CoolingScreen({ navigation }) {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [showAddModal, setShowAddModal] = useState(false);
+  const [editingLog, setEditingLog] = useState(null);
+  const [saving, setSaving] = useState(false);
   const [selectedDate, setSelectedDate] = useState(new Date());
   const [showDatePicker, setShowDatePicker] = useState(false);
 
@@ -116,6 +118,35 @@ export default function CoolingScreen({ navigation }) {
     fetchLogs();
   };
 
+  const resetForm = () => {
+    setFoodItem("");
+    setStartTemp("");
+    setCoolingTime("");
+    setMethod("");
+    setEndTemp("");
+    setEditingLog(null);
+  };
+
+  const closeModal = () => {
+    setShowAddModal(false);
+    resetForm();
+  };
+
+  const openAddModal = () => {
+    resetForm();
+    setShowAddModal(true);
+  };
+
+  const openEditModal = (log) => {
+    setEditingLog(log);
+    setFoodItem(log.item || "");
+    setStartTemp(log.start_temp != null ? String(log.start_temp) : "");
+    setCoolingTime(log.cooling_time != null ? String(log.cooling_time) : "");
+    setMethod(log.method || "");
+    setEndTemp(log.end_temp != null ? String(log.end_temp) : "");
+    setShowAddModal(true);
+  };
+
   const handleSaveLog = async () => {
     if (!foodItem.trim()) {
       Alert.alert('Error', 'Please enter a food item name');
@@ -133,34 +164,58 @@ export default function CoolingScreen({ navigation }) {
       Alert.alert('Error', 'Please enter an end temperature');
       return;
     }
+    if (!restaurantId || saving) return;
 
+    const nextItem = foodItem.trim();
+    const nextStartTemp = startTemp.trim();
+    const nextCoolingTime = coolingTime.trim();
+    const nextMethod = method.trim();
+    const nextEndTemp = endTemp.trim();
+
+    setSaving(true);
     try {
-      const coolingCollection = getRestaurantCollection(restaurantId, 'cooling');
-      
-      await addDoc(coolingCollection, {
-        item: foodItem.trim(),
-        start_temp: startTemp.trim(),
-        cooling_time: coolingTime.trim(),
-        method: method.trim(),
-        end_temp: endTemp.trim(),
-        createdAt: Timestamp.fromDate(selectedDate), // Use selected date as Timestamp
-      });
+      if (editingLog?.id) {
+        await updateDoc(getRestaurantDoc(restaurantId, 'cooling', editingLog.id), {
+          item: nextItem,
+          start_temp: nextStartTemp,
+          cooling_time: nextCoolingTime,
+          method: nextMethod,
+          end_temp: nextEndTemp,
+        });
+        setLogs((current) =>
+          current.map((log) =>
+            log.id === editingLog.id
+              ? {
+                  ...log,
+                  item: nextItem,
+                  start_temp: nextStartTemp,
+                  cooling_time: nextCoolingTime,
+                  method: nextMethod,
+                  end_temp: nextEndTemp,
+                }
+              : log
+          )
+        );
+      } else {
+        const coolingCollection = getRestaurantCollection(restaurantId, 'cooling');
+        await addDoc(coolingCollection, {
+          item: nextItem,
+          start_temp: nextStartTemp,
+          cooling_time: nextCoolingTime,
+          method: nextMethod,
+          end_temp: nextEndTemp,
+          createdAt: Timestamp.fromDate(selectedDate), // Use selected date as Timestamp
+        });
+      }
 
       console.log('✅ Cooling log saved successfully');
-      
-      // Reset form
-      setFoodItem("");
-      setStartTemp("");
-      setCoolingTime("");
-      setMethod("");
-      setEndTemp("");
-      setShowAddModal(false);
-      
-      // Refresh logs
+      closeModal();
       fetchLogs();
     } catch (error) {
       console.error('❌ Error saving cooling log:', error);
-      Alert.alert('Error', 'Failed to save cooling log');
+      Alert.alert('Error', editingLog?.id ? 'Failed to update cooling log' : 'Failed to save cooling log');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -198,6 +253,9 @@ export default function CoolingScreen({ navigation }) {
   };
 
   const selectedDateLogs = getSelectedDateLogs();
+  const modalDate = editingLog?.createdAt
+    ? (editingLog.createdAt.toDate?.() || new Date(editingLog.createdAt))
+    : selectedDate;
 
   // Format the selected date
   const formatSelectedDate = (date) => {
@@ -250,7 +308,7 @@ export default function CoolingScreen({ navigation }) {
       >
         {/* Add New Log Section */}
         <View style={styles.addLogSection}>
-          <TouchableOpacity style={styles.addLogCard} onPress={() => setShowAddModal(true)}>
+          <TouchableOpacity style={styles.addLogCard} onPress={openAddModal}>
             <Ionicons name="add-circle" size={24} color={Colors.primary} />
             <Text style={styles.addLogText}>Add Cooling Log</Text>
           </TouchableOpacity>
@@ -288,6 +346,15 @@ export default function CoolingScreen({ navigation }) {
                       <Text style={styles.coolingLabel}>End: <Text style={styles.temperatureValue}>{log.end_temp}°C</Text></Text>
                     </View>
                   </View>
+                  <TouchableOpacity
+                    style={styles.editButton}
+                    onPress={() => openEditModal(log)}
+                    activeOpacity={0.7}
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                    accessibilityLabel="Edit log"
+                  >
+                    <Ionicons name="pencil" size={18} color={Colors.primary} />
+                  </TouchableOpacity>
                 </View>
               </View>
             ))
@@ -301,7 +368,7 @@ export default function CoolingScreen({ navigation }) {
         transparent
         animationType="slide"
         presentationStyle={Platform.OS === "ios" ? "overFullScreen" : undefined}
-        onRequestClose={() => setShowAddModal(false)}
+        onRequestClose={closeModal}
       >
         <SafeAreaView style={styles.modalSafeArea} edges={['bottom']}>
           <KeyboardAvoidingView
@@ -310,15 +377,15 @@ export default function CoolingScreen({ navigation }) {
             keyboardVerticalOffset={Platform.OS === "ios" ? 0 : 0}
           >
             <View style={styles.overlay}>
-              <TouchableOpacity style={styles.backdrop} onPress={() => setShowAddModal(false)} activeOpacity={1} />
+              <TouchableOpacity style={styles.backdrop} onPress={closeModal} activeOpacity={1} />
               <View style={styles.modal}>
                 {/* Header */}
                 <View style={styles.modalHeader}>
                 <View style={styles.titleContainer}>
-                  <Text style={styles.modalTitle}>Add Cooling Log</Text>
-                  <Text style={styles.date}>{formatSelectedDate(selectedDate)}</Text>
+                  <Text style={styles.modalTitle}>{editingLog ? "Edit Cooling Log" : "Add Cooling Log"}</Text>
+                  <Text style={styles.date}>{formatSelectedDate(modalDate)}</Text>
                 </View>
-                <TouchableOpacity style={styles.closeButton} onPress={() => setShowAddModal(false)} activeOpacity={0.7}>
+                <TouchableOpacity style={styles.closeButton} onPress={closeModal} activeOpacity={0.7}>
                   <Text style={styles.closeText}>×</Text>
                 </TouchableOpacity>
                 </View>
@@ -345,7 +412,7 @@ export default function CoolingScreen({ navigation }) {
                   onChangeText={setFoodItem}
                   placeholder="Enter food item name"
                   placeholderTextColor={Colors.gray200}
-                  autoFocus
+                  autoFocus={!editingLog}
                 />
                 
                 <Text style={[styles.label, { marginTop: Spacing.lg }]}>Start Temperature (°C)</Text>
@@ -406,11 +473,12 @@ export default function CoolingScreen({ navigation }) {
                 <View style={styles.modalFooter}>
                 <Button 
                   onPress={handleSaveLog} 
-                  disabled={!foodItem.trim() || !startTemp.trim() || !coolingTime.trim() || !endTemp.trim()} 
+                  disabled={!foodItem.trim() || !startTemp.trim() || !coolingTime.trim() || !endTemp.trim() || saving} 
+                  loading={saving}
                   fullWidth 
                   size="lg"
                 >
-                  Save Log
+                  {editingLog ? "Save Changes" : "Save Log"}
                 </Button>
                 </View>
               </View>
@@ -575,6 +643,12 @@ const styles = StyleSheet.create({
   },
   logRight: {
     alignItems: "flex-end",
+  },
+  editButton: {
+    marginLeft: Spacing.sm,
+    padding: Spacing.xs,
+    backgroundColor: "#F4F7FF",
+    borderRadius: 10,
   },
   coolingBadge: {
     flexDirection: "row",
